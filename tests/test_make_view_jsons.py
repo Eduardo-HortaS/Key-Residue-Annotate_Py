@@ -923,6 +923,25 @@ def test_complete_workflow_integration(tmp_path, mock_aggregated_report_data, lo
     assert any("Writing range views for sequence" in log for log in write_logs)
     assert any("Successfully wrote range view" in log for log in write_logs)
 
+def test_main_sequence_not_in_its_report(tmp_path, mock_aggregated_report_data, multi_logger, capsys):
+    """Test that a sequence missing from its own aggregated report ends in a clean error (exit 1, logged), not an
+    uncaught exception, and writes no views"""
+    sequence_dir = tmp_path / "sp-P99999-OTHER_HUMAN"
+    sequence_dir.mkdir()
+    with open(sequence_dir / "aggregated_report.json", "w", encoding="utf-8") as f:
+        json.dump(mock_aggregated_report_data, f)
+    test_args = ["-sD", str(sequence_dir), "-s", "sp-P99999-OTHER_HUMAN", "-l", str(tmp_path / "view.log")]
+    with patch("make_view_jsons.get_multi_logger", return_value=multi_logger):
+        with pytest.MonkeyPatch().context() as mp:
+            mp.setattr("sys.argv", ["script_name.py"] + test_args)
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+    assert exc_info.value.code == 1
+    assert any(c[0][0] == "error" and c[0][1] == "Error processing aggregated report: %s" for c in multi_logger.call_args_list)
+    assert not list(sequence_dir.glob("*_ranges.json"))
+    assert capsys.readouterr().err.strip().splitlines()[-1] == \
+        "make_view_jsons: ValueError: Sequence sp|P99999|OTHER_HUMAN not found in aggregated report"
+
 def test_main_missing_report(tmp_path, multi_logger):
     """Test main() handling of missing aggregated_report.json"""
     sequence_dir = tmp_path / "sp-Q9NU22-MDN1_HUMAN"

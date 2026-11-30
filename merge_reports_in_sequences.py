@@ -31,6 +31,7 @@ Required command-line arguments:
 """
 
 import os
+import sys
 import argparse
 import logging
 import json
@@ -56,41 +57,47 @@ def parse_arguments():
     parser.add_argument("-l", "--log", help="Log path", required=False, type=str, default="logs/merge_sequences.log")
     return parser.parse_args()
 
+class MergeError(Exception):
+    """A sequence's reports cannot be merged; the step must not produce a partial aggregated report."""
+
+
 def merge_sequences(sequence_dir: str, multi_logger: Callable, logger: logging.Logger) -> str:
     """Merges a sequence's PF*_report.json files into a single aggregated_report JSON, with structure:
     report[sequence][domain] = {<pair's data>} in the sequence directory.
-    Returns the path to aggregated_report.json."""
+    Returns the path to aggregated_report.json.
+
+    Outcomes: the reports merged (a sequence without reports gets an empty report: it had no domain hits);
+    otherwise MergeError, never a partial report: a report that cannot be read, an aggregated_report.json
+    already present (it would match *_report.json and be merged into itself; this step runs once, after
+    transfer_annotations.py) or a failure to write."""
 
     aggregated_report_path = os.path.join(sequence_dir, "aggregated_report.json")
 
-    # Check if aggregated_report.json already exists
     if os.path.exists(aggregated_report_path):
-        multi_logger("error", "Error: %s already exists. Please do not re-run this script, intended use is one-time only, after transfer_annotations.py", aggregated_report_path)
-        return None
+        raise MergeError(f"{aggregated_report_path} already exists; this step runs once, after "
+                         "transfer_annotations.py (remove it to run again)")
 
     aggregated_report = {}
 
-    for file in os.listdir(sequence_dir):
+    for file in sorted(os.listdir(sequence_dir)):
         if file.endswith("_report.json"):
             report_path = os.path.join(sequence_dir, file)
             try:
                 with open(report_path, 'r', encoding='utf-8') as report_file:
                     sequence_report = json.load(report_file)
-                    sequence_name = sequence_report["sequence_id"]
-                    domain_data = sequence_report["domain"]
-                    aggregated_report.setdefault(sequence_name, {})
-                    aggregated_report[sequence_name].update(domain_data)
-            except json.JSONDecodeError:
-                multi_logger("error", "Failed to parse JSON from %s", report_path)
-            except Exception as e:
-                multi_logger("error", "Error processing %s: %s", report_path, str(e))
+                sequence_name = sequence_report["sequence_id"]
+                domain_data = sequence_report["domain"]
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                raise MergeError(f"cannot read {report_path}: {type(e).__name__}: {e}") from e
+            aggregated_report.setdefault(sequence_name, {})
+            aggregated_report[sequence_name].update(domain_data)
 
     try:
         with open(aggregated_report_path, "w", encoding="utf-8") as aggregated_report_file:
             json.dump(aggregated_report, aggregated_report_file, indent=4)
-        logger.info("Successfully wrote aggregated report for sequence to %s", aggregated_report_path)
-    except Exception as e:
-        multi_logger("error", "Failed to write aggregated report to %s - Error: %s", aggregated_report_path, str(e))
+    except OSError as e:
+        raise MergeError(f"cannot write {aggregated_report_path}: {e}") from e
+    logger.info("Successfully wrote aggregated report for sequence to %s", aggregated_report_path)
 
     return aggregated_report_path
 
@@ -103,7 +110,12 @@ def main():
     log_to_both = get_multi_logger([main_logger, sequence_logger])
 
     log_to_both("info", "MERGE_SEQUENCES --- Running merge_sequences with arguments: %s", args)
-    merge_sequences(sequence_dir, log_to_both, sequence_logger)
+    try:
+        merge_sequences(sequence_dir, log_to_both, sequence_logger)
+    except Exception as e:  # any failure is this sequence's error outcome: exit 1, with the reason
+        log_to_both("error", "MERGE_SEQUENCES --- %s: %s", args.sequence, e)
+        print(f"merge_reports_in_sequences: {e}", file=sys.stderr)  # the reason the step reports for this sequence
+        sys.exit(1)
 
 if __name__ == '__main__':
     main()

@@ -68,15 +68,28 @@ for seq_id in all_sequence_ids:
 print(f'Ensured {len(all_sequence_ids)} sequence directories exist', file=sys.stderr)
 "
 
-    # Run merge_reports for each sequence
+    # Run merge_reports for every sequence; a sequence without reports gets an empty aggregated report (no
+    # domain hits). Any other failure is recorded, and once every sequence has run the step fails listing them,
+    # so no partial or missing aggregated report passes as a success.
+    mkdir -p errors
+    : > failed_sequences.txt
     for seq_dir in sequences/*/; do
         seq_name=\$(basename \$seq_dir)
-        python ${projectDir}/merge_reports_in_sequences.py \\
+        if ! python ${projectDir}/merge_reports_in_sequences.py \\
             --sequence "\$seq_name" \\
             --sequence-dir \$seq_dir \\
             --log logs/merge_\${seq_name}.log \\
-            ${args} || true
+            ${args} 2> errors/\${seq_name}.err; then
+            echo "\$seq_name" >> failed_sequences.txt
+        fi
     done
+    if [ -s failed_sequences.txt ]; then
+        echo "MERGE_REPORTS: \$(wc -l < failed_sequences.txt) sequence(s) failed:" >&2
+        sort failed_sequences.txt | while read -r seq_name; do
+            echo "  \$seq_name: \$(awk 'NF' errors/\${seq_name}.err | tail -n 1)" >&2
+        done
+        exit 1
+    fi
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

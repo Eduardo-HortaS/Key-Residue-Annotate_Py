@@ -31,6 +31,7 @@ import subprocess
 import argparse
 import sys
 import logging
+from typing import Optional
 from configparser import ConfigParser
 from joblib import Parallel, delayed
 from utils import get_logger
@@ -218,6 +219,29 @@ def run_command(command: list, logger: logging.Logger):
         logger.error("STDOUT:\n%s", e.stdout)
         logger.error("STDERR:\n%s", e.stderr)
         sys.exit(1)
+
+def run_command_outcome(command: list, logger: logging.Logger) -> Optional[str]:
+    """Run one per-sequence command; None if it succeeded, else a short reason (its last stderr line, or the
+    return code). Used by the per-sequence steps, which run every sequence and then fail with the full list."""
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode == 0:
+        return None
+    logger.error("EXECUTOR --- RUN_CMD --- Command failed with return code %d: %s\nSTDOUT:\n%s\nSTDERR:\n%s",
+                 result.returncode, command, result.stdout, result.stderr)
+    lines = [line for line in result.stderr.splitlines() if line.strip()]
+    return lines[-1] if lines else f"return code {result.returncode}"
+
+
+def run_per_sequence_step(step: str, tasks: list, sequences: list, threads: int, logger: logging.Logger) -> None:
+    """Run every sequence's command, then stop the pipeline if any failed, listing the failed sequences (sorted)
+    with their reasons, so that no step finishes with missing outputs and one run shows every failure."""
+    outcomes = Parallel(n_jobs=threads)(delayed(run_command_outcome)(task, logger) for task in tasks)
+    failures = sorted((seq, reason) for seq, reason in zip(sequences, outcomes) if reason is not None)
+    if failures:
+        logger.error("EXECUTOR --- %s --- %d sequence(s) failed:\n%s", step, len(failures),
+                     "\n".join(f"  {seq}: {reason}" for seq, reason in failures))
+        sys.exit(1)
+
 
 def get_seqs_and_count(json_file: str) -> tuple[list[str], int]:
     """Get list of all sequences and total count from all_sequences.json file.
@@ -548,8 +572,8 @@ def main():
     if os.path.exists(merge_reports_in_sequences):
         logger.info("EXECUTOR --- MERGE_REPORT_SEQUENCES --- Skipping, output already exists")
     else:
-        merge_reports_in_sequences_tasks = []
-        for subdir in os.listdir(output_dir):
+        merge_reports_in_sequences_tasks, merge_sequences = [], []
+        for subdir in sorted(os.listdir(output_dir)):
             subdir_path = os.path.join(output_dir, subdir)
             if os.path.isdir(subdir_path) and not subdir.startswith("PF"):
                 merge_reports_in_sequences_tasks.append([
@@ -559,10 +583,8 @@ def main():
                     "-sd", subdir_path,
                     "-l", timestamped_log
                 ])
-        Parallel(n_jobs=threads)(
-            delayed(run_command)(task, logger)
-            for task in merge_reports_in_sequences_tasks
-        )
+                merge_sequences.append(subdir)
+        run_per_sequence_step("MERGE_REPORT_SEQUENCES", merge_reports_in_sequences_tasks, merge_sequences, threads, logger)
         with open(merge_reports_in_sequences, "w", encoding="utf-8") as f:
             f.write("")
         logger.info("EXECUTOR --- MERGE_REPORT_SEQUENCES --- Executed.")
@@ -572,8 +594,8 @@ def main():
     if os.path.exists(make_view_jsons_done):
         logger.info("EXECUTOR --- MAKE_VIEW_JSONS.PY --- Skipping, output already exists")
     else:
-        make_view_jsons_tasks = []
-        for subdir in os.listdir(output_dir):
+        make_view_jsons_tasks, view_sequences = [], []
+        for subdir in sorted(os.listdir(output_dir)):
             subdir_path = os.path.join(output_dir, subdir)
             if os.path.isdir(subdir_path) and not subdir.startswith("PF") and subdir != "batches":
                 make_view_jsons_tasks.append([
@@ -583,10 +605,8 @@ def main():
                     "-s", subdir,
                     "-l", timestamped_log
                 ])
-        Parallel(n_jobs=threads)(
-            delayed(run_command)(task, logger)
-            for task in make_view_jsons_tasks
-        )
+                view_sequences.append(subdir)
+        run_per_sequence_step("MAKE_VIEW_JSONS.PY", make_view_jsons_tasks, view_sequences, threads, logger)
         with open(make_view_jsons_done, "w", encoding="utf-8") as f:
             f.write("")
         logger.info("EXECUTOR --- MAKE_VIEW_JSONS.PY --- Executed.")

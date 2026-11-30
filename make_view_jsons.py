@@ -332,6 +332,7 @@ def main():
     aggregated_report = os.path.join(sequence_dir, "aggregated_report.json")
     if not os.path.exists(aggregated_report):
         log_to_both("error", "MAKE VIEW - No aggregated_report.json found at %s", aggregated_report)
+        print(f"make_view_jsons: no aggregated_report.json at {aggregated_report}", file=sys.stderr)
         sys.exit(1)
 
     try:
@@ -348,8 +349,10 @@ def main():
 
         write_range_views(transformed_data, sequence_dir, clean_sequence_id, sequence_logger, log_to_both)
 
-    except (IOError, json.JSONDecodeError, KeyError) as e:
+    except Exception as e:  # any failure is this sequence's error outcome (e.g. the sequence missing from its own
+        # report raised ValueError and escaped as a traceback): exit 1, with the reason
         log_to_both("error", "Error processing aggregated report: %s", str(e))
+        print(f"make_view_jsons: {type(e).__name__}: {e}", file=sys.stderr)  # the reason the step reports
         sys.exit(1)
 
 if __name__ == '__main__':
