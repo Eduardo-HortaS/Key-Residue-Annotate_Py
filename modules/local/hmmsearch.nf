@@ -21,7 +21,7 @@ process HMMSEARCH {
     task.ext.when == null || task.ext.when
 
     script:
-    def args = task.ext.args ?: ''
+    def args = [task.ext.args ?: '', params.debug ? '--debug' : ''].findAll { it }.join(' ')
     def nucleotide_flag = params.nucleotide ? '--nucleotide' : ''
     def bit_cutoffs = params.bit_cutoffs ?: 'gathering'
     """

@@ -50,6 +50,7 @@ from transfer_annotations import (
     update_position_ranges,
     merge_adjacent_ranges,
     make_anno_total_dict,
+    summarise_transfer,
     validate_annotations,
     process_annotation,
     validate_paired_annotations,
@@ -3549,6 +3550,7 @@ def test_parse_arguments_required():
         output_dir="/home/user/results/human/PF07728/",
         eco_codes=[],
         extra_donors=False,
+        debug=False,
         log="logs/transfer_annotations.log"
     )
     assert vars(args) == vars(expected)
@@ -4988,6 +4990,82 @@ def test_populate_go_data_fails_without_ontology_even_without_target_terms(tmp_p
         with pytest.raises(GOOntologyError, match="GO ontology file not found"):
             populate_go_data_for_annotations(logger, MagicMock(), transfer_dict, "PF00001", "sp|P00001|T_HUMAN",
                                              {}, "0", set(), str(tmp_path))
+
+
+
+class RecordList(logging.Handler):
+    """Keeps every record a logger emits, to see what reaches the log at a given level"""
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+def capturing_logger(name: str, level: int):
+    """A real logger at the given level, writing only to a RecordList"""
+    capturing = logging.getLogger(name)
+    capturing.handlers.clear()
+    capturing.propagate = False
+    capturing.setLevel(level)
+    handler = RecordList()
+    capturing.addHandler(handler)
+    return capturing, handler
+
+###T summarise_transfer
+
+def test_summarise_transfer():
+    """Test the counts of the INFO summary line: targets, intervals, annotations (hits, misses), GO values"""
+    entry_hit = {"hit": True, "GO": {"D1_HUMAN": {"wang_sem_sim_bma_bp": 0.5, "wang_sem_sim_bma_mf": None},
+                                     "D2_HUMAN": {"status": "no_target_terms", "wang_sem_sim_bma_bp": None,
+                                                  "wang_sem_sim_bma_mf": None}}}
+    entry_miss = {"hit": False, "GO": {"D1_HUMAN": {"wang_sem_sim_bma_bp": 0.25, "wang_sem_sim_bma_mf": 0.75}}}
+    transfer_dict = {"domain": {"PF00001": {"sequence_id": {
+        "sp|P00001|A_HUMAN": {"hit_intervals": {
+            "1-50": {"annotations": {"positions": {"10": {"BINDING | x": entry_hit, "SITE | y": entry_miss}}}},
+            "60-90": {"annotations": {"positions": {}}}}},
+        "sp|P00002|B_HUMAN": {"hit_intervals": {"5-40": {"annotations": {"positions": {"7": {"ACT_SITE": entry_hit}}}}}},
+    }}}}
+    counts = summarise_transfer(transfer_dict)
+    assert (counts["targets"], counts["intervals"], counts["annotations"]) == (2, 3, 3)
+    assert (counts["hits"], counts["misses"]) == (2, 1)
+    assert (counts["go_computed"], counts["go_without_data"]) == (4, 6)
+
+def test_summarise_transfer_empty():
+    """Test that a family without targets (or a conservations-only one without annotations) counts zeros"""
+    assert sum(summarise_transfer({}).values()) == 0
+    assert summarise_transfer({"domain": {"PF00001": {"sequence_id": {"sp|P00001|A_HUMAN": {"hit_intervals": {
+        "1-50": {"conservations": {}}}}}}}})["intervals"] == 1
+
+
+###T debug lines built only when debug logging is on
+
+def test_make_anno_total_dict_debug_lines_only_with_debug():
+    """Test that the per-annotation DEBUG lines reach the log only at DEBUG level, with their text unchanged"""
+    annotation = {"type": "BINDING", "description": "Interacts with ATP", "evidence": "ECO:0000255", "entry": "P00001",
+                  "aminoacid": "K"}
+    kwargs = dict(good_eco_codes=[], entry_mnemo_name="A_HUMAN", annotation_dict=annotation,
+                  counter_target_pos_str="20", counter_annot_pos_str="10", index=5, target_residue="K",
+                  entry_annotations={"10": [annotation]})
+    info_logger, info_records = capturing_logger("transfer_test_info", logging.INFO)
+    make_anno_total_dict(logger=info_logger, **kwargs)
+    assert info_records.records == []
+    debug_logger, debug_records = capturing_logger("transfer_test_debug", logging.DEBUG)
+    make_anno_total_dict(logger=debug_logger, **kwargs)
+    assert [r.getMessage() for r in debug_records.records] == [
+        f"TRANSFER_ANNOTS --- MAKE_ANNO --- Annotation Dict: {annotation}",
+        f"TRANSFER_ANNOTS --- MAKE_ANNO --- Entry Annotations List: {[annotation]}",
+        "TRANSFER_ANNOTS --- MAKE_ANNO --- Good ECO codes : []",
+    ]
+
+def test_parse_arguments_debug(monkeypatch):
+    """Test that --debug is accepted and off by default"""
+    base = ["transfer_annotations.py", "-iA", "x_hmmalign.sth", "-r", "res/", "-d", "PF00001", "-o", "out/"]
+    monkeypatch.setattr(sys, "argv", base)
+    assert parse_arguments().debug is False
+    monkeypatch.setattr(sys, "argv", base + ["--debug"])
+    assert parse_arguments().debug is True
 
 
 ###T wang_calculator

@@ -71,6 +71,8 @@ def parse_arguments():
         help="Append <resource_dir>/<domain>/extra_donors.fasta to the per-domain "
              "multifasta, so Swiss-Prot reviewed proteins that carry the domain "
              "but are NOT seed members can act as donors. Off by default.")
+    parser.add_argument("--debug", action="store_true", required=False,
+                        help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", help="Log path", \
         required=False, type=str, default="logs/prepare_fasta_per_domain.log")
     return parser.parse_args()
@@ -205,8 +207,8 @@ def main():
     output_dir = args.output_dir
     log_path = args.log
 
-    main_logger, _ = get_logger(log_path, scope="main")
-    domain_logger, _ = get_logger(log_path, scope="domain", identifier=dom_accession)
+    main_logger, _ = get_logger(log_path, scope="main", debug=getattr(args, "debug", False))
+    domain_logger, _ = get_logger(log_path, scope="domain", identifier=dom_accession, debug=getattr(args, "debug", False))
     log_to_both = get_multi_logger([main_logger, domain_logger])
 
     domain_logger.info("PREPARE_FASTA_PER_DOMAIN --- Running prepare_fasta_per_domain with arguments: %s", args)

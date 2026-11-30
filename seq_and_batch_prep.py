@@ -55,6 +55,8 @@ def parse_arguments():
     parser.add_argument("-n", "--nucleotide",
                     help="Flag to indicate nucleotide instead of default protein sequences",
                     action="store_true")
+    parser.add_argument("--debug", action="store_true", required=False,
+                        help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log",
                     help="Log path",
                     required=False, type=str, default="logs/seq_and_batch_prep.log")
@@ -100,7 +102,7 @@ def create_sequence_batches_json(
 def main():
     """Main function to prepare sequences and batches"""
     args = parse_arguments()
-    logger, _ = get_logger(args.log, scope="main")
+    logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
 
     # Create output directory
     os.makedirs(args.output_dir, exist_ok=True)

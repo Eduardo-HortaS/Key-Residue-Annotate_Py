@@ -19,7 +19,7 @@ process HMMALIGN {
     task.ext.when == null || task.ext.when
 
     script:
-    def args = task.ext.args ?: ''
+    def args = [task.ext.args ?: '', params.debug ? '--debug' : ''].findAll { it }.join(' ')
     def domain_accession = domain_dir.baseName
     def trim_flag = params.trim ? '--trim' : ''
     """

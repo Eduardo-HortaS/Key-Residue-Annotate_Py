@@ -183,6 +183,12 @@
             "fa_icon": "fas fa-file-import",
             "description": "Less common options for the pipeline.",
             "properties": {
+                "debug": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Write the detailed DEBUG logs in every step (every annotation, alignment window and intermediate value; very large on big families). By default the logs are INFO: what each step did, its counts, warnings and errors.",
+                    "fa_icon": "fas fa-bug"
+                },
                 "publish_dir_mode": {
                     "type": "string",
                     "default": "copy",

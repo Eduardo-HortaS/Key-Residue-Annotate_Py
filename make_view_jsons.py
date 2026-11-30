@@ -53,6 +53,8 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description="Transform position-based annotations into range-based views")
     parser.add_argument("-sD", "--sequence-dir", help="Path to sequence directory with report.jsons", required=True)
     parser.add_argument("-s", "--sequence", help="Sequence to process", required=True)
+    parser.add_argument("--debug", action="store_true", required=False,
+                        help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", help="Log file path", default="logs/make_views_jsons.log")
     return parser.parse_args()
 
@@ -281,15 +283,17 @@ def process_sequence_report(report_path: str, sequence_id: str, logger: logging.
                 "MAKE_VIEW - PROC_SEQ_REP - Processed %s - %s - %s",
                 sequence_id, domain_id, interval_key
             )
-            transformed_data = transformed["domain"][domain_id][interval_key]
-            transformed_data_to_list = convert_sets_and_tuples_to_lists(transformed_data)
-            # Convert defaultdict to dict for logging
-            transformed_data_dict = convert_defaultdict_to_dict(transformed_data_to_list)
-            # Log the transformed data as a JSON-formatted string
-            logger.info(
-                "MAKE_VIEW - PROC_SEQ_REP - Transformed data: %s",
-                json.dumps(transformed_data_dict, indent=2)
-            )
+            # The full view (the content of the range file written next) only in the DEBUG log
+            if logger.isEnabledFor(logging.DEBUG):
+                transformed_data = transformed["domain"][domain_id][interval_key]
+                transformed_data_to_list = convert_sets_and_tuples_to_lists(transformed_data)
+                # Convert defaultdict to dict for logging
+                transformed_data_dict = convert_defaultdict_to_dict(transformed_data_to_list)
+                # Log the transformed data as a JSON-formatted string
+                logger.debug(
+                    "MAKE_VIEW - PROC_SEQ_REP - Transformed data: %s",
+                    json.dumps(transformed_data_dict, indent=2)
+                )
 
     return transformed
 
@@ -298,7 +302,6 @@ def write_range_views(transformed_data: Dict, sequence_dir: str, clean_sequence_
 
     try:
         logger.info("MAKE VIEW - Writing range views for sequence %s", clean_sequence_id)
-        print(transformed_data)
         for domain_id in transformed_data["domain"]:
             domain_data = {
                 "sequence_id": transformed_data["sequence_id"],
@@ -320,10 +323,10 @@ def write_range_views(transformed_data: Dict, sequence_dir: str, clean_sequence_
 def main():
     """Main execution function."""
     args = parse_arguments()
-    main_logger, _ = get_logger(args.log, scope="main")
+    main_logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
     clean_sequence_id = args.sequence
     sequence_id = clean_sequence_id.replace("-", "|")
-    sequence_logger, _ = get_logger(args.log, scope="sequence", identifier=clean_sequence_id)
+    sequence_logger, _ = get_logger(args.log, scope="sequence", identifier=clean_sequence_id, debug=getattr(args, "debug", False))
     sequence_dir = args.sequence_dir
     sequence_logger.info("MAKE VIEW - Will process aggregated_report.json in %s", sequence_dir)
 

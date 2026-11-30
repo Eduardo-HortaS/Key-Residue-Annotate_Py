@@ -69,6 +69,7 @@ import traceback
 import copy
 import datetime
 import functools
+import time
 from collections import Counter, defaultdict
 from typing import Any, Dict, Optional, Generator, Tuple, Callable
 from goatools.base import download_go_basic_obo
@@ -100,6 +101,8 @@ def parse_arguments():
         help="Merge <resource_dir>/<PF>/extra_donors.json into the donor set. "
              "Pair this with the same flag on prepare_fasta_per_domain.py: "
              "without their sequences in the alignment these donors are inert.")
+    parser.add_argument("--debug", action="store_true", required=False,
+                        help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", required=False, default="logs/transfer_annotations.log", type=str, help="Log path")
 
     args = parser.parse_args()
@@ -477,7 +480,8 @@ def find_and_map_annots(
                                 transfer_dict=transfer_dict,
                                 processed_annotations=processed_annotations
                             )
-                            logger.debug(f"TRANSFER_ANNOTS --- FIND_AND_MAP --- Mapped, filtered and possibly added to transfer_dict: target {target_name} and annotated {entry_mnemo_name} at target hit interval {target_hit_interval}")
+                            if logger.isEnabledFor(logging.DEBUG):
+                                logger.debug(f"TRANSFER_ANNOTS --- FIND_AND_MAP --- Mapped, filtered and possibly added to transfer_dict: target {target_name} and annotated {entry_mnemo_name} at target hit interval {target_hit_interval}")
     return transfer_dict
 
 def read_conservations_and_annotations(conservations_filepath: str, annotations_filepath: str) -> tuple[dict, dict]:
@@ -1445,7 +1449,8 @@ def write_reports(
 
     with open(entire_report_path, 'w', encoding="utf-8") as report_file:
         json.dump(structured_report, report_file, indent=4)
-    logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- Wrote entire Transfer Report: {entire_report_path}")
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- Wrote entire Transfer Report: {entire_report_path}")
 
     # Write individual files for each target_name, preserving pfam_id structure
     for target_name, target_data in sequence_data.items():
@@ -1456,7 +1461,8 @@ def write_reports(
                     pfam_id: target_data
                 }
             }
-            logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- Data to write for {target_name}!")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- Data to write for {target_name}!")
         else:
             sequence_dict = {
                 "sequence_id": target_name,
@@ -1464,7 +1470,8 @@ def write_reports(
                     pfam_id: {"annotations": "None"}
                 }
             }
-            logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- No data to write for {target_name}, mock !")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- No data to write for {target_name}, mock !")
 
         safe_target_name = target_name.replace("|", "-")
         target_report_filepath = os.path.join(output_dir, safe_target_name, pfam_id + "_report.json")
@@ -1473,7 +1480,8 @@ def write_reports(
         with open(target_report_filepath, 'w', encoding="utf-8") as report_file:
             json.dump(sequence_dict, report_file, indent=4)
 
-        logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- Wrote Transfer Report for {target_name}-{pfam_id}: {target_report_filepath}")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- Wrote Transfer Report for {target_name}-{pfam_id}: {target_report_filepath}")
 
 #@measure_time_and_memory
 ##@profile
@@ -1956,9 +1964,12 @@ def make_anno_total_dict(
     annotation = annotation_dict
 
     # DEBUGGING, still keeping logger and entry_annotations for now, will DELETE in PRODUCTION!
-    logger.debug(f"TRANSFER_ANNOTS --- MAKE_ANNO --- Annotation Dict: {annotation_dict}")
-    logger.debug(f"TRANSFER_ANNOTS --- MAKE_ANNO --- Entry Annotations List: {entry_annotations.get(counter_annot_pos_str)}")
-    logger.debug(f"TRANSFER_ANNOTS --- MAKE_ANNO --- Good ECO codes : {good_eco_codes}")
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(f"TRANSFER_ANNOTS --- MAKE_ANNO --- Annotation Dict: {annotation_dict}")
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(f"TRANSFER_ANNOTS --- MAKE_ANNO --- Entry Annotations List: {entry_annotations.get(counter_annot_pos_str)}")
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(f"TRANSFER_ANNOTS --- MAKE_ANNO --- Good ECO codes : {good_eco_codes}")
 
     paired_annot_pos_str = annotation.get("paired_position", None)
     anno_type = annotation["type"]
@@ -2138,12 +2149,13 @@ def process_annotation(
                 paired_anno_id = None
                 paired_target_position_str = "0"
             anno_total["paired_target_position"] = paired_target_position_str
-            logger.debug(
-                f"TRANSFER_ANNOTS --- PROCESS_ANNOT --- Paired Position Valid (Present in Entry Annotations) with "
-                f"target---caller_pos-hit_status-paired_pos-hit_status {target_name}---{counter_target_pos_str}-{res_hit}-"
-                f"{paired_target_position_str}-{paired_position_res_hit} and "
-                f"annotated {entry_mnemo_name}"
-            )
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    f"TRANSFER_ANNOTS --- PROCESS_ANNOT --- Paired Position Valid (Present in Entry Annotations) with "
+                    f"target---caller_pos-hit_status-paired_pos-hit_status {target_name}---{counter_target_pos_str}-{res_hit}-"
+                    f"{paired_target_position_str}-{paired_position_res_hit} and "
+                    f"annotated {entry_mnemo_name}"
+                )
             try:
                 add_to_transfer_dict(
                     hit=res_hit,
@@ -2205,16 +2217,18 @@ def process_annotation(
                     f"annotated {entry_mnemo_name} at target_caller {counter_target_pos_str}"
                 )
                 if paired_anno_total:
-                    logger.debug(
-                        f"{log_base} with paired {paired_target_position_str} --- "
-                        f"Caller-paired positions: {counter_annot_pos_str}-{paired_anno_total['annot_position']} --- "
-                        f"ORIGIN: Type {anno_type} and Evidence {anno_total['evidence']}"
-                    )
+                    if logger.isEnabledFor(logging.DEBUG):
+                        logger.debug(
+                            f"{log_base} with paired {paired_target_position_str} --- "
+                            f"Caller-paired positions: {counter_annot_pos_str}-{paired_anno_total['annot_position']} --- "
+                            f"ORIGIN: Type {anno_type} and Evidence {anno_total['evidence']}"
+                        )
                 else:
-                    logger.debug(
-                        f"{log_base} --- No valid paired annotation found at position {paired_annot_pos_str} --- "
-                        f"ORIGIN: Type {anno_type} and Evidence {anno_total['evidence']}"
-                    )
+                    if logger.isEnabledFor(logging.DEBUG):
+                        logger.debug(
+                            f"{log_base} --- No valid paired annotation found at position {paired_annot_pos_str} --- "
+                            f"ORIGIN: Type {anno_type} and Evidence {anno_total['evidence']}"
+                        )
             except Exception as e:
                 multi_logger("error",
                 "TRANSFER_ANNOTS --- PROCESS_ANNOT --- FAILURE - ROUTE: Paired - Error in add_to_transfer_dict: %s", e)
@@ -2235,20 +2249,22 @@ def process_annotation(
                 entry_primary_accession=entry_primary_accession
             )
             processed_annotations.add(annotation_key)
-            logger.debug(
-                f"TRANSFER_ANNOTS --- PROCESS_ANNOT --- SUCCESS - ROUTE: Single - "
-                f"Added to transfer_dict for target {target_name} and "
-                f"annotated {entry_mnemo_name} at target {counter_target_pos_str} and "
-                f"annotated {counter_annot_pos_str} --- ORIGIN: Type {anno_type} and "
-                f"Evidence {anno_total['evidence']}"
-            )
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(
+                    f"TRANSFER_ANNOTS --- PROCESS_ANNOT --- SUCCESS - ROUTE: Single - "
+                    f"Added to transfer_dict for target {target_name} and "
+                    f"annotated {entry_mnemo_name} at target {counter_target_pos_str} and "
+                    f"annotated {counter_annot_pos_str} --- ORIGIN: Type {anno_type} and "
+                    f"Evidence {anno_total['evidence']}"
+                )
     else:
-        logger.debug(
-            f"TRANSFER_ANNOTS --- PROCESS_ANNOT --- FAILURE - ROUTE: Single - "
-            f"Anno Total was None for target {target_name} and annotated {entry_mnemo_name} "
-            f"at target {counter_target_pos_str} and annotated {counter_annot_pos_str} "
-            f"--- ORIGIN: No evidence of desired type"
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                f"TRANSFER_ANNOTS --- PROCESS_ANNOT --- FAILURE - ROUTE: Single - "
+                f"Anno Total was None for target {target_name} and annotated {entry_mnemo_name} "
+                f"at target {counter_target_pos_str} and annotated {counter_annot_pos_str} "
+                f"--- ORIGIN: No evidence of desired type"
+            )
         processed_annotations.add(annotation_key)
 
 #@measure_time_and_memory
@@ -2333,13 +2349,14 @@ def validate_paired_annotations(
 
     paired_annot_pos_int = int(paired_annot_pos_str)
 
-    logger.debug(
-        f"TRANSFER_ANNOTS --- VAL_PAIRED --- Running for target "
-        f"{target_name}/{target_hit_start}-{target_hit_end}"
-        f"and annotated {entry_mnemo_name}/{offset_start}-{offset_end} -"
-        f"Target Caller Position {caller_target_pos_str}"
-        f"and Paired Annot Position {paired_annot_pos_str}"
-    )
+    if logger.isEnabledFor(logging.DEBUG):
+        logger.debug(
+            f"TRANSFER_ANNOTS --- VAL_PAIRED --- Running for target "
+            f"{target_name}/{target_hit_start}-{target_hit_end}"
+            f"and annotated {entry_mnemo_name}/{offset_start}-{offset_end} -"
+            f"Target Caller Position {caller_target_pos_str}"
+            f"and Paired Annot Position {paired_annot_pos_str}"
+        )
 
     for index, counter_annot_pos, counter_target_pos, char_annot, char_target in iterate_aligned_sequences(
         source_sequence=annot_sequence,
@@ -2365,13 +2382,14 @@ def validate_paired_annotations(
             counter_target_pos_str = str(counter_target_pos)
 
             # DEBUGGING INFO
-            logger.debug("\n TRANSFER_ANNOTS--- VAL_PAIRED --- Helpful Info for paired match | miss \n")
-            start_index = max(0, index - 3)
-            end_index = min(len(annot_sequence), index + 4)
-            annot_window = annot_sequence[start_index:end_index]
-            target_window = target_sequence[start_index:end_index]
-            logger.debug(f"TRANSFER_ANNOTS --- VAL_PAIRED --- Counter Tar Pos {counter_target_pos_str} and residue {target_sequence[index]} + Counter annot Pos (annotated) {str(counter_annot_pos)} and residue {annot_sequence[index]}")
-            logger.debug(f"TRANSFER_ANNOTS --- VAL_PAIRED --- Annot Window: {annot_window} + Target Window: {target_window}")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug("\n TRANSFER_ANNOTS--- VAL_PAIRED --- Helpful Info for paired match | miss \n")
+                start_index = max(0, index - 3)
+                end_index = min(len(annot_sequence), index + 4)
+                annot_window = annot_sequence[start_index:end_index]
+                target_window = target_sequence[start_index:end_index]
+                logger.debug(f"TRANSFER_ANNOTS --- VAL_PAIRED --- Counter Tar Pos {counter_target_pos_str} and residue {target_sequence[index]} + Counter annot Pos (annotated) {str(counter_annot_pos)} and residue {annot_sequence[index]}")
+                logger.debug(f"TRANSFER_ANNOTS --- VAL_PAIRED --- Annot Window: {annot_window} + Target Window: {target_window}")
 
             paired_target_residue = target_sequence[index]
             paired_position_res_hit = bool(char_target == char_annot)
@@ -2435,7 +2453,8 @@ def validate_annotations(
     """
     annotated_annot_pos_list = [int(key) for key in entry_annotations.keys() if key != "0"]
     if not any(pos in range(offset_start, offset_end + 1) for pos in annotated_annot_pos_list):
-        logger.debug(f"TRANSFER_ANNOTS --- VAL_ANNOTS --- No annotations found for target {target_name} and annotated {entry_mnemo_name} in offset range {offset_start}-{offset_end}")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(f"TRANSFER_ANNOTS --- VAL_ANNOTS --- No annotations found for target {target_name} and annotated {entry_mnemo_name} in offset range {offset_start}-{offset_end}")
         return
     failure_target_pos = "0"
 
@@ -2511,13 +2530,14 @@ def validate_annotations(
             counter_target_pos_str = str(counter_target_pos)
 
             # DEBUGGING INFO
-            logger.debug(f"TRANSFER_ANNOTS--- VAL_ANNOTS --- Helpful Info for Single/Caller Annotation Match \n NAMES: target {target_name} and annot {entry_mnemo_name} \n POSITIONS: target {counter_target_pos_str} and annot {counter_annot_pos_str} \n")
-            start_index = max(0, index - 3)
-            end_index = min(len(annot_sequence), index + 4)
-            annot_window = annot_sequence[start_index:end_index]
-            target_window = target_sequence[start_index:end_index]
-            logger.debug(f"TRANSFER_ANNOTS --- VAL_ANNOTS --- Counter annot Pos {counter_annot_pos_str} and residue {annot_sequence[index]} + Counter Tar Pos {str(counter_target_pos)} and residue {target_sequence[index]}")
-            logger.debug(f"TRANSFER_ANNOTS --- VAL_ANNOTS --- Annot Window: {annot_window} + Target Window: {target_window}")
+            if logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"TRANSFER_ANNOTS--- VAL_ANNOTS --- Helpful Info for Single/Caller Annotation Match \n NAMES: target {target_name} and annot {entry_mnemo_name} \n POSITIONS: target {counter_target_pos_str} and annot {counter_annot_pos_str} \n")
+                start_index = max(0, index - 3)
+                end_index = min(len(annot_sequence), index + 4)
+                annot_window = annot_sequence[start_index:end_index]
+                target_window = target_sequence[start_index:end_index]
+                logger.debug(f"TRANSFER_ANNOTS --- VAL_ANNOTS --- Counter annot Pos {counter_annot_pos_str} and residue {annot_sequence[index]} + Counter Tar Pos {str(counter_target_pos)} and residue {target_sequence[index]}")
+                logger.debug(f"TRANSFER_ANNOTS --- VAL_ANNOTS --- Annot Window: {annot_window} + Target Window: {target_window}")
 
             target_residue = target_sequence[index]
             res_hit = bool(char_target == char_annot)
@@ -2563,16 +2583,48 @@ def validate_annotations(
                     raise
 
 
+def summarise_transfer(transfer_dict: dict) -> Counter:
+    """Count what a family's transfer produced, for the INFO summary line: targets, hit intervals, annotations
+    transferred (hits and misses), and GO similarity values computed or without data (null).
+
+    Args:
+        transfer_dict: The family's transfer dictionary as passed to write_reports
+            ({"domain": {pfam_id: {"sequence_id": {target: {"hit_intervals": ...}}}}})
+
+    Returns:
+        Counter: targets, intervals, annotations, hits, misses, go_computed, go_without_data
+    """
+    counts = Counter()
+    sequences = {}
+    for domain_data in ((transfer_dict or {}).get("domain") or {}).values():
+        sequences.update((domain_data or {}).get("sequence_id") or {})
+    counts["targets"] = len(sequences)
+    for sequence in sequences.values():
+        for interval in ((sequence or {}).get("hit_intervals") or {}).values():
+            counts["intervals"] += 1
+            positions = ((interval or {}).get("annotations") or {}).get("positions") or {}
+            for annotations_at_position in positions.values():
+                for entry in annotations_at_position.values():
+                    counts["annotations"] += 1
+                    hit = entry.get("hit")
+                    counts["hits" if (any(hit.values()) if isinstance(hit, dict) else hit) else "misses"] += 1
+                    for donor_go in (entry.get("GO") or {}).values():
+                        for key in ("wang_sem_sim_bma_bp", "wang_sem_sim_bma_mf"):
+                            if key in donor_go:
+                                counts["go_computed" if donor_go[key] is not None else "go_without_data"] += 1
+    return counts
+
 def main():
     """Main function, initializes this script"""
+    started = time.monotonic()
     args = parse_arguments()
     dom_align = args.dom_align
     resource_dir = args.resource_dir
     output_dir = args.output_dir
     good_eco_codes = args.eco_codes
     pfam_interpro_map_filepath = os.path.join(resource_dir, "mappings/interpro_pfam_accession_mapping.tsv")
-    main_logger, _ = get_logger(args.log, scope="main")
-    domain_logger, _ = get_logger(args.log, scope="domain", identifier=args.domain_accession)
+    main_logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
+    domain_logger, _ = get_logger(args.log, scope="domain", identifier=args.domain_accession, debug=getattr(args, "debug", False))
     multi_logger = get_multi_logger([main_logger, domain_logger])
     domain_logger.info("TRANSFER_ANNOTS --- MAIN --- Running transfer_annotations.py for %s", dom_align)
 
@@ -2594,6 +2646,8 @@ def main():
     # empty {"sequence_id": {}} is what selects the conservations-only mode.
     sentinel_no_annotations = (annotations == {"sequence_id": {}})
     extras_merged = False
+    seed_donors = 0 if sentinel_no_annotations else len(annotations)
+    extra_donors_added = 0
 
     aln_iter = hmmalign_lines.splitlines() if isinstance(hmmalign_lines, str) else (hmmalign_lines or [])
     aln_donor_mnemos = set()
@@ -2636,6 +2690,7 @@ def main():
                     if mnemo not in annotations:
                         annotations[mnemo] = sub
                 extras_merged = len(annotations) > before_count
+                extra_donors_added = len(annotations) - before_count
                 domain_logger.info(
                     "TRANSFER_ANNOTS --- MAIN --- %s: %d extra donors added "
                     "to the %d from the seed", pfam_id,
@@ -2715,6 +2770,16 @@ def main():
         merged_annotations=annotations if extras_merged else None
         )
     write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir)
+
+    # One line per family in the default (INFO) log: what the transfer did, without the per-annotation trace
+    counts = summarise_transfer(improved_transfer_dict)
+    multi_logger(
+        "info",
+        "TRANSFER_ANNOTS --- SUMMARY --- %s: %d targets, %d intervals; donors %d seed + %d extra; "
+        "%d annotations transferred (%d hits, %d misses); GO similarity %d computed, %d without data; %.1f s",
+        pfam_id, counts["targets"], counts["intervals"], seed_donors, extra_donors_added,
+        counts["annotations"], counts["hits"], counts["misses"], counts["go_computed"], counts["go_without_data"],
+        time.monotonic() - started)
 
 if __name__ == "__main__":
     main()

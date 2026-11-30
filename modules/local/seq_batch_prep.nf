@@ -21,7 +21,7 @@ process SEQ_BATCH_PREP {
     task.ext.when == null || task.ext.when
 
     script:
-    def args = task.ext.args ?: ''
+    def args = [task.ext.args ?: '', params.debug ? '--debug' : ''].findAll { it }.join(' ')
     def nucleotide_flag = params.nucleotide ? '--nucleotide' : ''
     def batch_size = params.seq_batch_size ?: 2000
     """

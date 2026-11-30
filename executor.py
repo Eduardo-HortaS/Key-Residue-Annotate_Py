@@ -82,6 +82,8 @@ def load_config(config_file=None):
             fallback=False),
             "extra_donors": config.getboolean("Parameters", "extra_donors",
             fallback=False),
+            "debug": config.getboolean("Parameters", "debug",
+            fallback=False),
             "eco_codes": config.get("Parameters", "eco_codes",
             fallback="").split(),
         }
@@ -147,6 +149,10 @@ def parse_arguments():
                         required=False)
     parser.add_argument("--trim", action="store_true",
                         help="Flag to enable trimming in hmmalign",
+                        required=False)
+    parser.add_argument("--debug", action="store_true",
+                        help="Write the detailed DEBUG logs in every step (very large on big families). By default "
+                             "the logs are INFO: what each step did, its counts, warnings and errors",
                         required=False)
     parser.add_argument("-e", "--eco-codes", nargs="*",
                         help="Space-separated ECO codes",
@@ -370,7 +376,9 @@ def main():
     trim = args.trim
     extra_donors = getattr(args, "extra_donors", False)
     python_executable = args.python
-    logger, timestamped_log = get_logger(args.log)
+    debug = getattr(args, "debug", False)
+    debug_flag = ["--debug"] if debug else []  # passed to every step, so one switch sets the whole run's logs
+    logger, timestamped_log = get_logger(args.log, debug=debug)
     all_sequences_json = os.path.join(output_dir, "all_sequences.json")
 
     # run_hmmsearch.py
@@ -386,7 +394,7 @@ def main():
             "-iH", input_hmm,
             "-o", output_dir,
             "-bc", bit_cutoffs,
-            "-l", timestamped_log,
+            "-l", timestamped_log, *debug_flag,
         ]
         if nucleotide:
             run_hmmsearch_call.append("-n")
@@ -403,7 +411,7 @@ def main():
             "-iF", input_fasta,
             "-o", output_dir,
             "-b", str(seq_batch_size_iprscan),
-            "-l", timestamped_log,
+            "-l", timestamped_log, *debug_flag,
         ]
         if nucleotide:
             seq_batch_prep_call.append("-n")
@@ -440,7 +448,7 @@ def main():
                 "-iPr", iprscan_sh_path,
                 "-iOf", output_format_iprscan,
                 "-iCc", str(cpu_cores_iprscan),
-                "-l", timestamped_log,
+                "-l", timestamped_log, *debug_flag,
             ]
 
             if analyses_iprscan:
@@ -484,7 +492,7 @@ def main():
                 "-iD", dom_accession,
                 "-r", resource_dir,
                 "-o", output_dir,
-                "-l", timestamped_log
+                "-l", timestamped_log, *debug_flag
             ]
             for dom_accession in hits_per_domain
         ]
@@ -519,7 +527,7 @@ def main():
                         "run_hmmalign.py",
                         "-iDI", domain_info,
                         "-d", subdir,
-                        "-l", timestamped_log
+                        "-l", timestamped_log, *debug_flag
                     ]
                     if trim:
                         task.append("--trim")
@@ -551,7 +559,7 @@ def main():
                         "-d", subdir,
                         "-o", output_dir,
                         "--eco-codes", *eco_codes,
-                        "-l", timestamped_log
+                        "-l", timestamped_log, *debug_flag
                     ])
         # Extra donors: transfer_annotations.py merges extra_donors.json, always together with the step above
         if extra_donors:
@@ -581,7 +589,7 @@ def main():
                     "merge_reports_in_sequences.py",
                     "-s", subdir,
                     "-sd", subdir_path,
-                    "-l", timestamped_log
+                    "-l", timestamped_log, *debug_flag
                 ])
                 merge_sequences.append(subdir)
         run_per_sequence_step("MERGE_REPORT_SEQUENCES", merge_reports_in_sequences_tasks, merge_sequences, threads, logger)
@@ -603,7 +611,7 @@ def main():
                     "make_view_jsons.py",
                     "-sD", subdir_path,
                     "-s", subdir,
-                    "-l", timestamped_log
+                    "-l", timestamped_log, *debug_flag
                 ])
                 view_sequences.append(subdir)
         run_per_sequence_step("MAKE_VIEW_JSONS.PY", make_view_jsons_tasks, view_sequences, threads, logger)

@@ -11,7 +11,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import pytest
 
-from executor import run_command_outcome, run_per_sequence_step
+from executor import load_config, run_command_outcome, run_per_sequence_step
 
 OK = [sys.executable, "-c", "pass"]
 FAIL_A = [sys.executable, "-c", "import sys; print('reason A', file=sys.stderr); sys.exit(1)"]
@@ -50,3 +50,14 @@ def test_run_per_sequence_step_runs_all_then_fails_with_the_sorted_list(tmp_path
     message = logger.error.call_args_list[-1][0]
     assert message[1:3] == ("STEP", 2)
     assert message[3] == "  seq-a: return code 3\n  seq-z: reason A"
+
+
+###T load_config
+
+def test_load_config_debug(tmp_path):
+    """Test that [Parameters] debug turns the detailed logs on, and that they are off when it is absent"""
+    config = tmp_path / "config.ini"
+    config.write_text("[Parameters]\nthreads = 2\n", encoding="utf-8")
+    assert load_config(str(config))["debug"] is False
+    config.write_text("[Parameters]\nthreads = 2\ndebug = true\n", encoding="utf-8")
+    assert load_config(str(config))["debug"] is True

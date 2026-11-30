@@ -14,6 +14,7 @@ import os
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 from utils import (
+    get_logger,
     get_querynames,
     make_dirs_and_write_fasta,
     translate_sequence,
@@ -22,6 +23,7 @@ from utils import (
     convert_sets_and_tuples_to_lists
 )
 
+import logging
 import pytest
 
 ### Fixtures
@@ -206,3 +208,24 @@ def test_convert_lists_to_original_types_real_data(transfer_dict_populated_disul
     assert isinstance(indices["matches"], list)
     assert isinstance(indices["misses"], list)
 
+
+
+###T get_logger
+
+def test_get_logger_is_info_by_default(tmp_path):
+    """Test that the log level is INFO unless debug is asked for, so DEBUG lines are not written"""
+    logger, path = get_logger(str(tmp_path / "step.log"), scope="domain", identifier="PF_INFO_DEFAULT")
+    assert logger.level == logging.INFO
+    logger.debug("detail")
+    logger.info("progress")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    assert "progress" in text and "detail" not in text
+
+def test_get_logger_debug(tmp_path):
+    """Test that debug=True gives a DEBUG logger that writes the detailed lines"""
+    logger, path = get_logger(str(tmp_path / "step.log"), scope="domain", identifier="PF_DEBUG_ON", debug=True)
+    assert logger.level == logging.DEBUG
+    logger.debug("detail")
+    with open(path, encoding="utf-8") as f:
+        assert "detail" in f.read()

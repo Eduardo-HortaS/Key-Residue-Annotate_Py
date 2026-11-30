@@ -78,7 +78,7 @@ eco_codes =
 """
 
 
-def run_executor_on_fixture(run_dir: str, extra_donors: bool = False) -> str:
+def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False) -> str:
     """Runs executor.py on the fixture inside run_dir and returns its output directory."""
     output_dir = os.path.join(run_dir, "out")
     resource_dir = os.path.join(run_dir, "resources")
@@ -99,6 +99,8 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False) -> str:
             log=os.path.join(run_dir, "executor.log")))
         if extra_donors:
             f.write("extra_donors = true\n")
+        if debug:
+            f.write("debug = true\n")
 
     result = subprocess.run([sys.executable, "executor.py", "-c", config_path], cwd=REPO_DIR,
                             env=RUN_ENV, capture_output=True, text=True, check=False)
@@ -106,7 +108,7 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False) -> str:
     return output_dir
 
 
-def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False) -> str:
+def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False) -> str:
     """Runs main.nf on the fixture inside run_dir and returns its --outdir."""
     output_dir = os.path.join(run_dir, "results")
     resource_dir = os.path.join(run_dir, "resources")
@@ -120,6 +122,8 @@ def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False) -> str:
     ]
     if extra_donors:
         command.append("--extra_donors")
+    if debug:
+        command.append("--debug")
     result = subprocess.run(command, cwd=run_dir, env=RUN_ENV, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
     return output_dir
@@ -225,6 +229,37 @@ def nextflow_output_dir_extra_donors(tmp_path_factory):
     if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
         pytest.skip("HMMER or Nextflow not found")
     return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow_extra_donors")), extra_donors=True)
+
+
+@pytest.fixture(scope="module")
+def executor_output_dir_debug(tmp_path_factory):
+    """executor.py output on the fixture with debug = true, shared by the tests in this module."""
+    if not HMMER_AVAILABLE:
+        pytest.skip("HMMER not found")
+    return run_executor_on_fixture(str(tmp_path_factory.mktemp("executor_debug")), debug=True)
+
+
+@pytest.fixture(scope="module")
+def nextflow_output_dir_debug(tmp_path_factory):
+    """Nextflow pipeline output on the fixture with --debug, shared by the tests in this module."""
+    if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
+        pytest.skip("HMMER or Nextflow not found")
+    return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow_debug")), debug=True)
+
+
+def run_logs(output_dir: str) -> dict:
+    """Every log a run wrote, as {file name: text}: the executor writes them next to its config (the run folder),
+    Nextflow inside each task's work folder (logs/)."""
+    run_dir = os.path.dirname(output_dir)
+    logs = {}
+    for dirpath, _, filenames in os.walk(run_dir):
+        if dirpath.startswith(output_dir):
+            continue
+        for filename in filenames:
+            if filename.endswith(".log") and not filename.startswith(".nextflow"):
+                with open(os.path.join(dirpath, filename), encoding="utf-8", errors="replace") as f:
+                    logs[os.path.join(os.path.relpath(dirpath, run_dir), filename)] = f.read()
+    return logs
 
 
 ### Tests
@@ -419,3 +454,44 @@ def test_nextflow_reproduces_executor_with_extra_donors(executor_output_dir_extr
     compared = {rel for _, rel in comparison["identical"]}
     assert os.path.join("PF01607", "PF01607_hits_with_donors.fasta") in compared
     assert os.path.join("sp-P69428-TATA_ECOLI", "PF02416_report.json") in compared
+
+
+### Log levels: INFO by default, the detailed trace only with debug
+
+def assert_info_logs(output_dir: str):
+    logs = run_logs(output_dir)
+    assert logs, "no logs found"
+    debug_logs = sorted(name for name, text in logs.items() if " - DEBUG - " in text)
+    assert debug_logs == [], debug_logs
+    summaries = [line for text in logs.values() for line in text.splitlines() if "TRANSFER_ANNOTS --- SUMMARY ---" in line]
+    assert summaries, "no transfer summary line"
+    assert not any("Transformed data:" in text for text in logs.values())
+
+def assert_debug_logs(output_dir: str):
+    logs = "\n".join(run_logs(output_dir).values())
+    for detail in ("TRANSFER_ANNOTS --- MAKE_ANNO --- Annotation Dict:", "TRANSFER_ANNOTS --- VAL_ANNOTS --- Annot Window:",
+                   "MAKE_VIEW - PROC_SEQ_REP - Transformed data:"):
+        assert detail in logs, detail
+    assert "TRANSFER_ANNOTS --- SUMMARY ---" in logs
+
+def test_executor_logs_info_by_default(executor_output_dir):
+    """Test that a default executor run writes no DEBUG line in any step's log, and one summary per family"""
+    assert_info_logs(executor_output_dir)
+
+def test_executor_debug_writes_the_detailed_logs(executor_output_dir_debug):
+    """Test that debug = true reaches the steps: the per-annotation and per-view traces are written"""
+    assert_debug_logs(executor_output_dir_debug)
+
+def test_executor_debug_does_not_change_results(executor_output_dir, executor_output_dir_debug):
+    """Test that the log level changes only the logs: every output file is the same with and without debug"""
+    comparison = compare_outputs(executor_output_dir, executor_output_dir_debug)
+    assert comparison["different"] == [] and comparison["only_executor"] == [] and comparison["only_nextflow"] == []
+    assert comparison["identical"]
+
+def test_nextflow_logs_info_by_default(nextflow_output_dir):
+    """Test that a default Nextflow run writes no DEBUG line in any task's log, and one summary per family"""
+    assert_info_logs(nextflow_output_dir)
+
+def test_nextflow_debug_writes_the_detailed_logs(nextflow_output_dir_debug):
+    """Test that --debug reaches every module's scripts: the per-annotation and per-view traces are written"""
+    assert_debug_logs(nextflow_output_dir_debug)

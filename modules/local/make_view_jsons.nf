@@ -18,7 +18,7 @@ process MAKE_VIEW_JSONS {
     task.ext.when == null || task.ext.when
 
     script:
-    def args = task.ext.args ?: ''
+    def args = [task.ext.args ?: '', params.debug ? '--debug' : ''].findAll { it }.join(' ')
     """
     mkdir -p logs
 
