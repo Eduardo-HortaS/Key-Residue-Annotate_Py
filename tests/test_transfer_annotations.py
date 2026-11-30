@@ -4605,6 +4605,7 @@ def test_load_go_ontology_success(logger, multi_logger):
 
     mock_godag = MagicMock()
     mock_godag.values.return_value = [mock_term1, mock_term2]
+    mock_godag.__len__.return_value = 2
 
     mock_datetime = MagicMock()
     mock_datetime.strftime.return_value = "2025-03-20 00:00:00"
@@ -4656,6 +4657,7 @@ def test_load_go_ontology_download_needed(logger, multi_logger):
 
     mock_godag = MagicMock()
     mock_godag.values.return_value = [mock_term]
+    mock_godag.__len__.return_value = 1
 
     mock_datetime = MagicMock()
     mock_datetime.strftime.return_value = "2025-03-20 00:00:00"
@@ -4682,7 +4684,7 @@ def test_load_go_ontology_download_needed(logger, multi_logger):
 
 
 def test_load_go_ontology_empty_file(logger, multi_logger):
-    """Test GO ontology loading when file exists but is empty."""
+    """Test that an empty GO ontology file is an error that stops the step (before, it returned (None, None))."""
 
     expected_path = resource_dir_mock + "mappings/go-basic.obo"
 
@@ -4697,23 +4699,22 @@ def test_load_go_ontology_empty_file(logger, multi_logger):
          patch("transfer_annotations.download_go_basic_obo") as mock_download, \
          patch("transfer_annotations.GODag") as mock_godag_constructor:
 
-        result_godag, result_obsolete = load_go_ontology(resource_dir_mock, logger, multi_logger)
+        with pytest.raises(GOOntologyError, match="GO ontology file is empty"):
+            load_go_ontology(resource_dir_mock, logger, multi_logger)
 
         mock_join.assert_called_once()
         assert mock_isfile.call_count == 2
         mock_getsize.assert_called_once()
         mock_getmtime.assert_called_once()
 
-        multi_logger.assert_called_once_with("error", "TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- GO ontology file is empty")
+        multi_logger.assert_called_once_with("error", "TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- %s",
+                                             f"GO ontology file is empty: {expected_path}")
 
         # Verify these were NOT called since we exit early
         mock_godag_constructor.assert_not_called()
 
-        assert result_godag is None
-        assert result_obsolete is None
-
 def test_load_go_ontology_exception_handling(logger, multi_logger):
-    """Test GO ontology loading when an exception occurs."""
+    """Test that an exception while loading is logged and raised as GOOntologyError (before, (None, None))."""
 
     expected_path = resource_dir_mock + "mappings/go-basic.obo"
 
@@ -4728,7 +4729,8 @@ def test_load_go_ontology_exception_handling(logger, multi_logger):
          patch("transfer_annotations.find_go_id_conflicts", return_value=[]), \
          patch("transfer_annotations.GODag", side_effect=Exception("Mock error")) as mock_godag_constructor:
 
-        result_godag, result_obsolete = load_go_ontology(resource_dir_mock, logger, multi_logger)
+        with pytest.raises(GOOntologyError, match="cannot load the GO ontology .*: Exception: Mock error"):
+            load_go_ontology(resource_dir_mock, logger, multi_logger)
 
         mock_godag_constructor.assert_called_once()
 
@@ -4738,9 +4740,6 @@ def test_load_go_ontology_exception_handling(logger, multi_logger):
             "Mock error"
         )
 
-        assert result_godag is None
-        assert result_obsolete is None
-
 def test_load_go_ontology_caches_across_calls(logger, multi_logger):
     """Test that the GO DAG is built once per OBO file, however many targets need it"""
     mock_term = MagicMock()
@@ -4748,6 +4747,7 @@ def test_load_go_ontology_caches_across_calls(logger, multi_logger):
     mock_term.is_obsolete = True
     mock_godag = MagicMock()
     mock_godag.values.return_value = [mock_term]
+    mock_godag.__len__.return_value = 1
 
     with TemporaryDirectory() as tmp_dir:
         mappings_dir = os.path.join(tmp_dir, "mappings")
@@ -4961,6 +4961,33 @@ def test_load_go_ontology_clean_file_loads(tmp_path, logger, multi_logger):
     godag, obsolete = load_go_ontology(str(tmp_path), logger, multi_logger)
     assert godag["GO:0000011"].item_id == "GO:0000001"
     assert obsolete == set()
+
+
+def test_load_go_ontology_missing_file_is_an_error(tmp_path, logger):
+    """Test that a GO file that is absent and not obtained by the download is an error"""
+    logged = MagicMock()
+    with patch("transfer_annotations.download_go_basic_obo") as mock_download:
+        with pytest.raises(GOOntologyError, match="GO ontology file not found"):
+            load_go_ontology(str(tmp_path), logger, logged)
+    mock_download.assert_called_once()
+    assert logged.call_args[0][0] == "error"
+
+def test_load_go_ontology_file_without_terms_is_an_error(tmp_path, logger):
+    """Test that a file that is not an OBO ontology (e.g. an error page saved by a failed download) is an error,
+    not an empty DAG under which every GO similarity would silently be null"""
+    os.makedirs(tmp_path / "mappings")
+    (tmp_path / "mappings" / "go-basic.obo").write_text("<html><body>502 Bad Gateway</body></html>\n", encoding="utf-8")
+    with pytest.raises(GOOntologyError, match="has no GO terms"):
+        load_go_ontology(str(tmp_path), logger, MagicMock())
+
+def test_populate_go_data_fails_without_ontology_even_without_target_terms(tmp_path, logger):
+    """Test that the GO step stops when the ontology cannot be loaded, also for a target without GO terms (before,
+    such a target silently got no_target_terms placeholders and others crashed with a TypeError)"""
+    transfer_dict = {"PF00001": {"sequence_id": {"sp|P00001|T_HUMAN": {"hit_intervals": {"1-10": {}}}}}}
+    with patch("transfer_annotations.download_go_basic_obo"):
+        with pytest.raises(GOOntologyError, match="GO ontology file not found"):
+            populate_go_data_for_annotations(logger, MagicMock(), transfer_dict, "PF00001", "sp|P00001|T_HUMAN",
+                                             {}, "0", set(), str(tmp_path))
 
 
 ###T wang_calculator

@@ -796,7 +796,8 @@ def populate_conservation(
 _GO_ONTOLOGY_CACHE: dict = {}
 
 class GOOntologyError(Exception):
-    """The GO ontology file has IDs whose primary term is ambiguous, so GO term normalisation cannot be trusted."""
+    """The GO ontology cannot be used: the file cannot be obtained, is empty, cannot be parsed, holds no GO terms,
+    or has IDs whose primary term is ambiguous (so GO term normalisation cannot be trusted)."""
 
 def find_go_id_conflicts(obo_path: str) -> list:
     """Find IDs in the [Term] stanzas of an OBO file that GOATools would resolve silently and arbitrarily: an id
@@ -832,8 +833,8 @@ def find_go_id_conflicts(obo_path: str) -> list:
                   for alt_id, owners in alt_id_owners.items() if alt_id in term_ids]
     return sorted(conflicts)
 
-def load_go_ontology(resource_dir: str, logger:logging.Logger, multi_logger: Callable) -> tuple[Optional[GODag], Optional[set]]:
-    """Download GO ontology file (go-basic.obo), initialize GODag object from it
+def load_go_ontology(resource_dir: str, logger:logging.Logger, multi_logger: Callable) -> tuple[GODag, set]:
+    """Download GO ontology file (go-basic.obo) if absent, initialize GODag object from it
     and make a obsolete GO terms set for semantic similarity calculation.
     Meant to be followed by Wang's method, which does not rely on
     information content (IC), only on the GO DAG structure.
@@ -844,10 +845,15 @@ def load_go_ontology(resource_dir: str, logger:logging.Logger, multi_logger: Cal
         multi_logger: Logger function for warning+ messages
 
     Returns:
-        tuple: (GODag object, set of obsolete GO terms) or (None, None)
+        tuple: (GODag object, set of obsolete GO terms)
+
+    Raises:
+        GOOntologyError: the file cannot be obtained, is empty, cannot be parsed, holds no GO terms, or has IDs
+            without a single primary term. Logged as an error first. Never returned as "no ontology": every GO
+            similarity of the run would silently become null or a no_target_terms placeholder.
     """
+    obo_path = os.path.join(resource_dir, "mappings", "go-basic.obo")
     try:
-        obo_path = os.path.join(resource_dir, "mappings", "go-basic.obo")
         cache_key = (obo_path, GODag)
         if cache_key in _GO_ONTOLOGY_CACHE:
             logger.info("TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- Reusing cached GO DAG for %s", obo_path)
@@ -859,19 +865,16 @@ def load_go_ontology(resource_dir: str, logger:logging.Logger, multi_logger: Cal
             download_go_basic_obo(obo_path)
 
         # Verify file exists and has content
-        if os.path.isfile(obo_path):
-            file_size_bytes = os.path.getsize(obo_path)
-            file_size_mb = file_size_bytes / (1024 * 1024)
-            mod_time = os.path.getmtime(obo_path)
-            formatted_mod_time = datetime.datetime.fromtimestamp(mod_time).strftime('%Y-%m-%d %H:%M:%S')
-            logger.info("TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- Found GO ontology file at %s (size: %.2f MB, modified: %s)",
-            obo_path, file_size_mb, formatted_mod_time)
-            if file_size_bytes == 0:
-                multi_logger("error", "TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- GO ontology file is empty")
-                return None, None
-        else:
-            multi_logger("error", "TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- GO ontology file not found at %s", obo_path)
-            return None, None
+        if not os.path.isfile(obo_path):
+            raise GOOntologyError(f"GO ontology file not found at {obo_path}")
+        file_size_bytes = os.path.getsize(obo_path)
+        file_size_mb = file_size_bytes / (1024 * 1024)
+        mod_time = os.path.getmtime(obo_path)
+        formatted_mod_time = datetime.datetime.fromtimestamp(mod_time).strftime('%Y-%m-%d %H:%M:%S')
+        logger.info("TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- Found GO ontology file at %s (size: %.2f MB, modified: %s)",
+        obo_path, file_size_mb, formatted_mod_time)
+        if file_size_bytes == 0:
+            raise GOOntologyError(f"GO ontology file is empty: {obo_path}")
 
         # GO terms are normalised to their primary ID through the DAG's ID keys (prepare_go_set), which is only
         # well defined when every ID belongs to exactly one term
@@ -889,6 +892,9 @@ def load_go_ontology(resource_dir: str, logger:logging.Logger, multi_logger: Cal
             optional_attrs={'consider', 'replaced_by', 'relationship'},
             prt=None
         )
+        # A file that is not an OBO ontology (an error page saved by a failed download, say) parses to no terms
+        if len(godag) == 0:
+            raise GOOntologyError(f"GO ontology file has no GO terms: {obo_path}")
 
         # Get obsolete terms
         logger.info("TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- Extracting obsolete terms...")
@@ -899,14 +905,12 @@ def load_go_ontology(resource_dir: str, logger:logging.Logger, multi_logger: Cal
         return godag, goterms_obsolete
 
     except GOOntologyError as e:
-        # Not swallowed like the errors below: GO similarity values from this file would not be reliable
         multi_logger("error", "TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- %s", str(e))
         raise
-
     except Exception as e:
         multi_logger("error", "TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- Error loading GO ontology: %s", str(e))
         logger.exception("Exception details for loading GO ontology")
-        return None, None
+        raise GOOntologyError(f"cannot load the GO ontology from {obo_path}: {type(e).__name__}: {e}") from e
 
 def prepare_go_set(
     go_set: set,
