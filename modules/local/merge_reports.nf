@@ -21,7 +21,7 @@ process MERGE_REPORTS {
     task.ext.when == null || task.ext.when
 
     script:
-    def args = task.ext.args ?: ''
+    def args = [task.ext.args ?: '', params.debug ? '--debug' : ''].findAll { it }.join(' ')
     """
     # Create sequence directories structure
     mkdir -p sequences logs

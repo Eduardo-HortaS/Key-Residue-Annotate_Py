@@ -54,6 +54,8 @@ def parse_arguments():
     report[sequence][domain] = {<pair's data>} in the sequence directory.")
     parser.add_argument("-s", "--sequence", help="Sequence identifier for scoped logging", required=True, type=str)
     parser.add_argument("-sd", "--sequence-dir", help="Sequence directory within output dir", required=True, type=str)
+    parser.add_argument("--debug", action="store_true", required=False,
+                        help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", help="Log path", required=False, type=str, default="logs/merge_sequences.log")
     return parser.parse_args()
 
@@ -105,8 +107,8 @@ def main():
     """Main function, initializes this script"""
     args = parse_arguments()
     sequence_dir = args.sequence_dir
-    main_logger, _ = get_logger(args.log, scope="main")
-    sequence_logger, _ = get_logger(args.log, scope="sequence", identifier=args.sequence)
+    main_logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
+    sequence_logger, _ = get_logger(args.log, scope="sequence", identifier=args.sequence, debug=getattr(args, "debug", False))
     log_to_both = get_multi_logger([main_logger, sequence_logger])
 
     log_to_both("info", "MERGE_SEQUENCES --- Running merge_sequences with arguments: %s", args)

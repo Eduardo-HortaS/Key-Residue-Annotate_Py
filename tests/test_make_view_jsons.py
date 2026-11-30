@@ -404,6 +404,7 @@ def test_parse_arguments_required():
     expected = Namespace(
         sequence_dir="/home/user/results/sequence1/",
         sequence="sp|Q9NU22|MDN1_HUMAN",
+        debug=False,
         log="logs/make_views_jsons.log"
     )
     assert vars(args) == vars(expected)
@@ -685,6 +686,51 @@ def test_process_sequence_report_basic(tmp_path, mock_aggregated_report_data, lo
     ranges = result["domain"]["PF07728"]["325-451"]
     assert "DISULFID | Intrachain (with C-246); in linked form" in ranges["data"]["annotations"]
     assert "conserved_positions" in ranges["data"]["conservations"]
+
+class RecordList(logging.Handler):
+    """Keeps every record a logger emits, to see what reaches the log at a given level"""
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+def capturing_logger(name: str, level: int):
+    """A real logger at the given level, writing only to a RecordList"""
+    capturing = logging.getLogger(name)
+    capturing.handlers.clear()
+    capturing.propagate = False
+    capturing.setLevel(level)
+    handler = RecordList()
+    capturing.addHandler(handler)
+    return capturing, handler
+
+def test_process_sequence_report_view_dump_only_with_debug(tmp_path, mock_aggregated_report_data, multi_logger):
+    """Test that the full view ('Transformed data') is logged only at DEBUG level; INFO keeps 'Processed ...'"""
+    report_path = tmp_path / "PF07728_report.json"
+    with open(report_path, "w", encoding="utf-8") as f:
+        json.dump(mock_aggregated_report_data, f)
+    for level, expect_dump in ((logging.INFO, False), (logging.DEBUG, True)):
+        test_logger, records = capturing_logger(f"make_view_test_{level}", level)
+        process_sequence_report(str(report_path), "sp|Q9NU22|MDN1_HUMAN", test_logger, multi_logger)
+        messages = [r.getMessage() for r in records.records]
+        assert any("Processed sp|Q9NU22|MDN1_HUMAN - PF07728" in m for m in messages)
+        assert any(m.startswith("MAKE_VIEW - PROC_SEQ_REP - Transformed data:") for m in messages) is expect_dump
+
+def test_write_range_views_prints_nothing(tmp_path, mock_aggregated_report_data, capsys):
+    """Test that writing the views prints nothing to stdout (it printed the whole view before)"""
+    report_path = tmp_path / "aggregated_report.json"
+    with open(report_path, "w", encoding="utf-8") as f:
+        json.dump(mock_aggregated_report_data, f)
+    silent_logger, _ = capturing_logger("make_view_test_print", logging.DEBUG)
+    silent_multi = lambda level, message, *args: getattr(silent_logger, level)(message, *args)
+    transformed = process_sequence_report(str(report_path), "sp|Q9NU22|MDN1_HUMAN", silent_logger, silent_multi)
+    capsys.readouterr()
+    write_range_views(transformed, str(tmp_path), "sp-Q9NU22-MDN1_HUMAN", silent_logger, silent_multi)
+    assert capsys.readouterr().out == ""
+    assert (tmp_path / "PF07728_ranges.json").exists()
 
 def test_process_sequence_report_header_with_dash(tmp_path, mock_aggregated_report_data, logger, multi_logger):
     """Test that a header with a dash (an isoform) is found from its folder name, where '|' became '-'"""

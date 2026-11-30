@@ -20,7 +20,7 @@ process PREPARE_FASTA {
     task.ext.when == null || task.ext.when
 
     script:
-    def args = task.ext.args ?: ''
+    def args = [task.ext.args ?: '', params.debug ? '--debug' : ''].findAll { it }.join(' ')
     def extra_donors_flag = params.extra_donors ? '--extra-donors' : ''
     """
     mkdir -p logs

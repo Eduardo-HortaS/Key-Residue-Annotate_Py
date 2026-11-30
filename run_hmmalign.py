@@ -63,6 +63,8 @@ def parse_arguments():
     parser.add_argument("-iDI", "--dom-info", help="Path to domain info JSON with paths", required=True, type=str)
     parser.add_argument("-d", "--domain-accession", help="Domain accession for scoped logging", required=True, type=str)
     parser.add_argument("--trim", help="Flag to enable trimming in hmmalign", action="store_true")
+    parser.add_argument("--debug", action="store_true", required=False,
+                        help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", help="Log path", \
         required=False, type=str, default="logs/run_hmmalign.log")
     return parser.parse_args()
@@ -104,8 +106,8 @@ def main():
     domain_info_json = args.dom_info
     trim = args.trim
 
-    main_logger, _ = get_logger(args.log, scope="main")
-    domain_logger, _ = get_logger(args.log, scope="domain", identifier=args.domain_accession)
+    main_logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
+    domain_logger, _ = get_logger(args.log, scope="domain", identifier=args.domain_accession, debug=getattr(args, "debug", False))
     log_to_both = get_multi_logger([main_logger, domain_logger])
     log_to_both("info", "RUN_HMMALIGN --- Running hmmalign for domain info JSON: %s", domain_info_json)
 

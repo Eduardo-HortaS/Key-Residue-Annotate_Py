@@ -35,7 +35,7 @@ from typing import List, Callable, Literal, Any
 
 Scope = Literal["main", "domain", "sequence", "seq_batch"]
 
-def get_logger(log_path: str, scope: Scope = 'main', identifier: str = None) -> tuple[logging.Logger, str]:
+def get_logger(log_path: str, scope: Scope = 'main', identifier: str = None, debug: bool = False) -> tuple[logging.Logger, str]:
     """
     Creates and configures a logger that writes to a timestamped log file.
 
@@ -43,6 +43,7 @@ def get_logger(log_path: str, scope: Scope = 'main', identifier: str = None) -> 
     log_path (str): The base path for the log file.
     scope (str): The scope of the logger, which can be 'main', 'domain', or 'sequence'. Defaults to 'main'.
     identifier (str, optional): An optional identifier to include in the log file name. Defaults to None.
+    debug (bool): Log at DEBUG level (the detailed trace) instead of INFO. Defaults to False.
 
     Returns:
     tuple[logging.Logger, str]: A tuple containing the configured logger and the final log file path.
@@ -85,7 +86,7 @@ def get_logger(log_path: str, scope: Scope = 'main', identifier: str = None) -> 
         handler = logging.FileHandler(final_log)
         handler.setFormatter(logging.Formatter("%(asctime)s - %(levelname)s - %(message)s"))
         logger.addHandler(handler)
-        logger.setLevel(logging.DEBUG)
+        logger.setLevel(logging.DEBUG if debug else logging.INFO)
 
     return logger, final_log
 

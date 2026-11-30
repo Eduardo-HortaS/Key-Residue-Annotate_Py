@@ -104,6 +104,8 @@ def parse_arguments():
     parser.add_argument("-iCc", "--cpu-cores",
                         help="Number of CPU cores to use per job",
                         required=False, type=int, default=8)
+    parser.add_argument("--debug", action="store_true", required=False,
+                        help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log",
                         help="Log path",
                         required=False, type=str, default="logs/run_iprscan.log")
@@ -294,15 +296,16 @@ def run_interproscan(
 def main():
     """Main function, initializes this script"""
     args = parse_arguments()
-    main_logger, _ = get_logger(args.log, scope="main")
+    main_logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
     sequence_logger = None
     if args.mode == "single":
-        sequence_logger, _ = get_logger(args.log, scope="sequence", identifier=args.sequence)
+        sequence_logger, _ = get_logger(args.log, scope="sequence", identifier=args.sequence, debug=getattr(args, "debug", False))
     elif args.mode == "batch":
         sequence_logger, _ = get_logger(
             args.log,
             scope="seq_batch",
-            identifier=f"batch_{args.sequence_batch_index}" if hasattr(args, 'sequence_batch_index') else None
+            identifier=f"batch_{args.sequence_batch_index}" if hasattr(args, 'sequence_batch_index') else None,
+            debug=getattr(args, "debug", False)
         )
     if sequence_logger:
         log_to_both = get_multi_logger([main_logger, sequence_logger])

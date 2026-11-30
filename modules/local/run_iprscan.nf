@@ -17,7 +17,7 @@ process RUN_IPRSCAN {
     task.ext.when == null || task.ext.when
 
     script:
-    def args = task.ext.args ?: ''
+    def args = [task.ext.args ?: '', params.debug ? '--debug' : ''].findAll { it }.join(' ')
     def iprscan_path = params.iprscan_path ?: 'interproscan.sh'
     def analyses = params.iprscan_analyses ? "-iA ${params.iprscan_analyses}" : ''
     def output_format = params.iprscan_output_format ?: 'TSV'

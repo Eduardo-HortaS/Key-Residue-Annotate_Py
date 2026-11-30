@@ -76,6 +76,8 @@ def parse_arguments():
     parser.add_argument("-bc", "--bit-cutoffs",
                         help="Bit score cutoffs for reporting hits. Options: 'noise', 'gathering', 'trusted'",
                         required=False, type=str, default="gathering")
+    parser.add_argument("--debug", action="store_true", required=False,
+                        help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log",
                         help="Log path",
                         required=False, type=str, default="logs/run_hmmsearch.log")
@@ -219,7 +221,7 @@ def run_hmmsearch(hmm: str, fasta_path: str, output_dir: str, logger: logging.Lo
 def main():
     """Main function, initializes this script"""
     args = parse_arguments()
-    logger, _ = get_logger(args.log, scope="main")
+    logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
     input_fasta = args.fasta
     input_hmm = args.hmm
     output_dir = args.output_dir
