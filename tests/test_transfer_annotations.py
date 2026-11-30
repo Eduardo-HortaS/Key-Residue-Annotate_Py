@@ -35,6 +35,10 @@ from transfer_annotations import (
     populate_conservation,
     load_go_ontology,
     prepare_go_set,
+    find_go_id_conflicts,
+    GOOntologyError,
+    wang_calculator,
+    continuous_sequence,
     calculate_bma_similarity,
     populate_go_data_for_annotations,
     cleanup_improve_transfer_dict,
@@ -55,6 +59,8 @@ from transfer_annotations import (
 from utils import get_logger
 
 import pytest
+from goatools.obo_parser import GODag
+from goatools.semsim.termwise.wang import SsWang
 
 hmmalign_result_mock = "/home/user/results/human/PF07728_hmmalign.sth"
 hmmalign_result_content_mock = """# STOCKHOLM 1.0
@@ -4609,6 +4615,7 @@ def test_load_go_ontology_success(logger, multi_logger):
          patch("os.path.getmtime", return_value=1614556800) as mock_getmtime, \
          patch("datetime.datetime", **{"fromtimestamp.return_value": mock_datetime}) as mock_dt, \
          patch("transfer_annotations.download_go_basic_obo") as mock_download, \
+         patch("transfer_annotations.find_go_id_conflicts", return_value=[]), \
          patch("transfer_annotations.GODag", return_value=mock_godag) as mock_godag_constructor:
 
         result_godag, result_obsolete = load_go_ontology(resource_dir_mock, logger, multi_logger)
@@ -4659,6 +4666,7 @@ def test_load_go_ontology_download_needed(logger, multi_logger):
          patch("os.path.getmtime", return_value=1614556800) as _, \
          patch("datetime.datetime", **{"fromtimestamp.return_value": mock_datetime}) as mock_dt, \
          patch("transfer_annotations.download_go_basic_obo") as mock_download, \
+         patch("transfer_annotations.find_go_id_conflicts", return_value=[]), \
          patch("transfer_annotations.GODag", return_value=mock_godag) as mock_godag_constructor:
 
         result_godag, result_obsolete = load_go_ontology(resource_dir_mock, logger, multi_logger)
@@ -4717,6 +4725,7 @@ def test_load_go_ontology_exception_handling(logger, multi_logger):
          patch("os.path.getsize", return_value=1024 * 1024) as mock_getsize, \
          patch("os.path.getmtime", return_value=1614556800) as mock_getmtime, \
          patch("datetime.datetime", **{"fromtimestamp.return_value": mock_datetime}) as mock_dt, \
+         patch("transfer_annotations.find_go_id_conflicts", return_value=[]), \
          patch("transfer_annotations.GODag", side_effect=Exception("Mock error")) as mock_godag_constructor:
 
         result_godag, result_obsolete = load_go_ontology(resource_dir_mock, logger, multi_logger)
@@ -4825,14 +4834,12 @@ def test_prepare_go_set_alternate_ids(logger):
     go2.is_obsolete = False
     go2.alt_ids = {"GO:0000009"}
 
-    # Setup mock GODag
+    # Setup mock GODag; like GOATools' GODag, each alt_id is a key of its term's record
+    go2obj = {"GO:0000001": go1, "GO:0000007": go1, "GO:0000008": go1, "GO:0000002": go2, "GO:0000009": go2}
     mock_godag = MagicMock()
-    mock_godag.values.return_value = [go1, go2]
-    mock_godag.__getitem__.side_effect = lambda key: {
-        "GO:0000001": go1,
-        "GO:0000002": go2
-    }[key]
-    mock_godag.__contains__.side_effect = lambda key: key in {"GO:0000001", "GO:0000002"}
+    mock_godag.values.return_value = list(go2obj.values())
+    mock_godag.__getitem__.side_effect = lambda key: go2obj[key]
+    mock_godag.__contains__.side_effect = lambda key: key in go2obj
 
     mock_obsolete = set()
 
@@ -4843,6 +4850,197 @@ def test_prepare_go_set_alternate_ids(logger):
 
     assert bp_terms == {"GO:0000001"}
     assert mf_terms == {"GO:0000002"}
+
+
+def test_prepare_go_set_real_godag(tmp_path):
+    """Test prepare_go_set on a GODag parsed from a small OBO file: alt_ids resolve to their primary term,
+    obsolete terms to their replacement, unknown and cellular component terms are dropped"""
+    obo = tmp_path / "mini.obo"
+    obo.write_text("""format-version: 1.2
+
+[Term]
+id: GO:0000001
+name: process root
+namespace: biological_process
+alt_id: GO:0000011
+
+[Term]
+id: GO:0000002
+name: function root
+namespace: molecular_function
+
+[Term]
+id: GO:0000003
+name: obsolete process
+namespace: biological_process
+is_obsolete: true
+replaced_by: GO:0000001
+
+[Term]
+id: GO:0000004
+name: component root
+namespace: cellular_component
+""", encoding="utf-8")
+    godag = GODag(str(obo), load_obsolete=True, optional_attrs={'consider', 'replaced_by', 'relationship'}, prt=None)
+    obsolete = {o.item_id for o in godag.values() if o.is_obsolete}
+    bp_terms, mf_terms = prepare_go_set(
+        {"GO:0000011", "GO:0000002", "GO:0000003", "GO:0000004", "GO:9999999"}, godag, obsolete)
+    assert bp_terms == {"GO:0000001"}
+    assert mf_terms == {"GO:0000002"}
+
+
+###T find_go_id_conflicts
+
+CLEAN_OBO = """format-version: 1.2
+
+[Term]
+id: GO:0000001
+name: root
+namespace: biological_process
+alt_id: GO:0000011
+
+[Term]
+id: GO:0000002
+name: child
+namespace: biological_process
+is_a: GO:0000001
+
+[Typedef]
+id: part_of
+name: part of
+"""
+
+def test_find_go_id_conflicts_clean_file(tmp_path):
+    """Test that a file where every ID belongs to one term has no conflicts (a Typedef id is not a term)"""
+    obo = tmp_path / "go-basic.obo"
+    obo.write_text(CLEAN_OBO, encoding="utf-8")
+    assert find_go_id_conflicts(str(obo)) == []
+
+def test_find_go_id_conflicts_finds_each_kind(tmp_path):
+    """Test the three kinds of ambiguous ID: an alt_id of two terms, an alt_id that is a term's id, a duplicated id"""
+    obo = tmp_path / "go-basic.obo"
+    obo.write_text(CLEAN_OBO + """
+[Term]
+id: GO:0000003
+name: claims the root's alt_id and the child's id
+namespace: biological_process
+alt_id: GO:0000011
+alt_id: GO:0000002
+
+[Term]
+id: GO:0000003
+name: duplicated id
+namespace: biological_process
+""", encoding="utf-8")
+    assert find_go_id_conflicts(str(obo)) == [
+        "GO:0000002 is a term's id and also an alt_id of GO:0000003",
+        "GO:0000003 is the id of 2 terms",
+        "GO:0000011 is an alt_id of 2 terms (GO:0000001, GO:0000003)",
+    ]
+
+def test_load_go_ontology_fails_on_ambiguous_ids(tmp_path, logger):
+    """Test that loading a GO file with an ambiguous ID raises (the step fails) and logs the reason, rather than
+    returning (None, None) like other load errors"""
+    os.makedirs(tmp_path / "mappings")
+    (tmp_path / "mappings" / "go-basic.obo").write_text(CLEAN_OBO + """
+[Term]
+id: GO:0000003
+name: claims the root's alt_id
+namespace: biological_process
+alt_id: GO:0000011
+""", encoding="utf-8")
+    logged = MagicMock()
+    with pytest.raises(GOOntologyError, match="GO:0000011 is an alt_id of 2 terms"):
+        load_go_ontology(str(tmp_path), logger, logged)
+    assert logged.call_args[0][0] == "error"
+
+def test_load_go_ontology_clean_file_loads(tmp_path, logger, multi_logger):
+    """Test that a real (small) GO file without conflicts loads, with alt_ids resolving to their term"""
+    os.makedirs(tmp_path / "mappings")
+    (tmp_path / "mappings" / "go-basic.obo").write_text(CLEAN_OBO, encoding="utf-8")
+    godag, obsolete = load_go_ontology(str(tmp_path), logger, multi_logger)
+    assert godag["GO:0000011"].item_id == "GO:0000001"
+    assert obsolete == set()
+
+
+###T wang_calculator
+
+MINI_OBO_WITH_PART_OF = """format-version: 1.2
+
+[Term]
+id: GO:0000001
+name: root
+namespace: biological_process
+
+[Term]
+id: GO:0000002
+name: a
+namespace: biological_process
+is_a: GO:0000001
+
+[Term]
+id: GO:0000003
+name: b
+namespace: biological_process
+is_a: GO:0000001
+
+[Term]
+id: GO:0000004
+name: c
+namespace: biological_process
+is_a: GO:0000002
+relationship: part_of GO:0000003
+
+[Term]
+id: GO:0000005
+name: d
+namespace: biological_process
+is_a: GO:0000004
+
+[Term]
+id: GO:0000006
+name: e
+namespace: biological_process
+is_a: GO:0000003
+
+[Typedef]
+id: part_of
+name: part of
+"""
+
+def test_wang_calculator_matches_a_fresh_sswang(tmp_path):
+    """Test that the cached calculator, filled over several calls with different term sets, gives the same
+    similarity for every pair of terms as an SsWang built for just that pair (as before the cache)"""
+    obo = tmp_path / "mini.obo"
+    obo.write_text(MINI_OBO_WITH_PART_OF, encoding="utf-8")
+    godag = GODag(str(obo), load_obsolete=True, optional_attrs={'consider', 'replaced_by', 'relationship'}, prt=None)
+    terms = [f"GO:000000{i}" for i in range(1, 7)]
+    first = wang_calculator({"GO:0000005", "GO:0000006"}, godag)
+    for term_a in terms:
+        for term_b in terms:
+            cached = wang_calculator({term_a, term_b}, godag)
+            assert cached is first
+            fresh = SsWang({term_a, term_b}, godag, relationships={'part_of'})
+            assert cached.get_sim(term_a, term_b) == fresh.get_sim(term_a, term_b)
+    # part_of is followed: c (GO:0000004) shares b (GO:0000003) with e (GO:0000006) only through part_of
+    assert first.get_sim("GO:0000004", "GO:0000006") > first.get_sim("GO:0000002", "GO:0000006")
+
+def test_wang_calculator_one_per_godag(tmp_path):
+    """Test that a different GO DAG gets its own calculator"""
+    obo = tmp_path / "mini.obo"
+    obo.write_text(MINI_OBO_WITH_PART_OF, encoding="utf-8")
+    godag_1 = GODag(str(obo), optional_attrs={'relationship'}, prt=None)
+    godag_2 = GODag(str(obo), optional_attrs={'relationship'}, prt=None)
+    assert wang_calculator({"GO:0000002"}, godag_1) is not wang_calculator({"GO:0000002"}, godag_2)
+
+
+###T continuous_sequence
+
+def test_continuous_sequence():
+    """Test that gaps are removed and residues upper-cased, and that repeated calls give the same string"""
+    assert continuous_sequence("-ac.DE--f") == "ACDEF"
+    assert continuous_sequence("-ac.DE--f") == "ACDEF"
+    assert continuous_sequence("..--") == ""
 
 
 def test_prepare_go_set_obsolete_with_replaced_by(logger):

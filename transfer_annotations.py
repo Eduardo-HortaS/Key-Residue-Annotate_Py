@@ -68,6 +68,8 @@ import logging
 import traceback
 import copy
 import datetime
+import functools
+from collections import Counter, defaultdict
 from typing import Any, Dict, Optional, Generator, Tuple, Callable
 from goatools.base import download_go_basic_obo
 from goatools.obo_parser import GODag
@@ -254,6 +256,12 @@ def record_provenance(entry: dict, entry_mnemo_name: str, hit: bool) -> None:
     layer["hit" if hit else "miss"] = True
 
 ### New Helper Functions
+@functools.lru_cache(maxsize=None)
+def continuous_sequence(aligned_sequence: str) -> str:
+    """The residues of an aligned sequence, upper-cased, without gap characters. Cached, since it is asked for
+    once per annotation mapped onto a target and depends only on the target's aligned sequence."""
+    return ''.join([char.upper() for char in aligned_sequence if char.isalpha()])
+
 def iterate_aligned_sequences(
     source_sequence: str,
     target_sequence: str,
@@ -376,7 +384,7 @@ def setup_for_conservations_only(logger: logging.Logger, multi_logger: Callable,
 
         for interval_key, target_info_list in target_hit_interval.items():
             for target_hit_start, target_hit_end, target_sequence in target_info_list:
-                target_sequence_continuous = ''.join([char.upper() for char in target_sequence if char.isalpha()])
+                target_sequence_continuous = continuous_sequence(target_sequence)
                 interval_dict = {
                     "sequence": target_sequence_continuous,
                     "length": len(target_sequence_continuous),
@@ -787,6 +795,43 @@ def populate_conservation(
 # GO DAGs already built in this process, so the OBO file is parsed once per family rather than once per target
 _GO_ONTOLOGY_CACHE: dict = {}
 
+class GOOntologyError(Exception):
+    """The GO ontology file has IDs whose primary term is ambiguous, so GO term normalisation cannot be trusted."""
+
+def find_go_id_conflicts(obo_path: str) -> list:
+    """Find IDs in the [Term] stanzas of an OBO file that GOATools would resolve silently and arbitrarily: an id
+    defined by more than one term, an alt_id listed by more than one term, and an alt_id that is also a term's own id.
+    GOATools keeps one record per ID key (the last one parsed), so with any of these the primary term an ID resolves
+    to would depend on the order of the file rather than on the ontology.
+
+    Args:
+        obo_path: Path to the OBO file
+
+    Returns:
+        list: One description per conflicting ID, sorted; empty when there is none
+    """
+    term_ids = Counter()
+    alt_id_owners = defaultdict(set)
+    in_term = False
+    current_id = None
+    with open(obo_path, "r", encoding="utf-8") as obo_file:
+        for line in obo_file:
+            if line.startswith("["):
+                in_term = line.startswith("[Term]")
+                current_id = None
+            elif in_term:
+                if line.startswith("id: "):
+                    current_id = line[4:].strip()
+                    term_ids[current_id] += 1
+                elif line.startswith("alt_id: ") and current_id is not None:
+                    alt_id_owners[line[8:].strip()].add(current_id)
+    conflicts = [f"{term_id} is the id of {count} terms" for term_id, count in term_ids.items() if count > 1]
+    conflicts += [f"{alt_id} is an alt_id of {len(owners)} terms ({', '.join(sorted(owners))})"
+                  for alt_id, owners in alt_id_owners.items() if len(owners) > 1]
+    conflicts += [f"{alt_id} is a term's id and also an alt_id of {', '.join(sorted(owners))}"
+                  for alt_id, owners in alt_id_owners.items() if alt_id in term_ids]
+    return sorted(conflicts)
+
 def load_go_ontology(resource_dir: str, logger:logging.Logger, multi_logger: Callable) -> tuple[Optional[GODag], Optional[set]]:
     """Download GO ontology file (go-basic.obo), initialize GODag object from it
     and make a obsolete GO terms set for semantic similarity calculation.
@@ -828,6 +873,14 @@ def load_go_ontology(resource_dir: str, logger:logging.Logger, multi_logger: Cal
             multi_logger("error", "TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- GO ontology file not found at %s", obo_path)
             return None, None
 
+        # GO terms are normalised to their primary ID through the DAG's ID keys (prepare_go_set), which is only
+        # well defined when every ID belongs to exactly one term
+        conflicts = find_go_id_conflicts(obo_path)
+        if conflicts:
+            raise GOOntologyError(
+                f"{obo_path} has {len(conflicts)} GO ID(s) without a single primary term: {'; '.join(conflicts[:5])}"
+                + (" ..." if len(conflicts) > 5 else ""))
+
         # Load the GO DAG
         logger.info("TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- Loading GO DAG...")
         godag = GODag(
@@ -844,6 +897,11 @@ def load_go_ontology(resource_dir: str, logger:logging.Logger, multi_logger: Cal
         logger.info("TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- GO DAG loaded successfully")
         _GO_ONTOLOGY_CACHE[cache_key] = (godag, goterms_obsolete)
         return godag, goterms_obsolete
+
+    except GOOntologyError as e:
+        # Not swallowed like the errors below: GO similarity values from this file would not be reliable
+        multi_logger("error", "TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- %s", str(e))
+        raise
 
     except Exception as e:
         multi_logger("error", "TRANSFER_ANNOTS --- LOAD_GO_ONTOLOGY --- Error loading GO ontology: %s", str(e))
@@ -873,15 +931,12 @@ def prepare_go_set(
     mf_terms = set()
 
     for term in go_set:
-        # Step 1: Normalize alt_id to primary ID
-        primary_term = next(
-            (go_obj.item_id for go_obj in godag.values() if term in go_obj.alt_ids),
-            term  # If not an alt_id, keep original
-        )
-
         # Skip if term is not in the ontology
-        if primary_term not in godag:
+        if term not in godag:
             continue
+
+        # Step 1: Normalize alt_id to primary ID (GODag stores each alt_id as a key of its term's record)
+        primary_term = godag[term].item_id
 
         go_obj = godag[primary_term]
         namespace = go_obj.namespace
@@ -922,6 +977,32 @@ def prepare_go_set(
             # Cellular component/CC terms implicitly excluded
 
     return bp_terms, mf_terms
+
+# Wang calculators already built in this process, one per GO DAG, as {id(godag): (godag, SsWang)}. A term's Wang DAG
+# (its ancestors with their semantic values) depends only on the term and the ontology, not on the other terms it is
+# built with, so each term's DAG is built once and reused, instead of once per pair of GO term sets compared.
+_WANG_CALCULATORS: dict = {}
+
+def wang_calculator(terms: set, godag: GODag) -> SsWang:
+    """Return this process's Wang calculator for godag (is_a and part_of edges), with the DAGs of all terms loaded.
+
+    Args:
+        terms: GO terms whose Wang DAGs must be available
+        godag: GO ontology loaded from OBO file in GOATools
+
+    Returns:
+        SsWang: get_sim() works for any pair of the given terms (and of any terms loaded before)
+    """
+    cached = _WANG_CALCULATORS.get(id(godag))
+    if cached is None or cached[0] is not godag:
+        calculator = SsWang(terms, godag, relationships={'part_of'})
+        _WANG_CALCULATORS[id(godag)] = (godag, calculator)
+        return calculator
+    calculator = cached[1]
+    missing = {term for term in terms if term not in calculator.go2dag}
+    if missing:
+        calculator.go2dag.update(SsWang(missing, godag, relationships={'part_of'}).go2dag)
+    return calculator
 
 def calculate_bma_similarity(
     logger: logging.Logger, multi_logger: Callable, set_a: set,
@@ -966,7 +1047,7 @@ def calculate_bma_similarity(
 
         try:
             # Uses is_a and part_of relationships - weights are 0.8 and 0.6 respectively
-            wang_calc = SsWang(ns_terms, godag, relationships={'part_of'})
+            wang_calc = wang_calculator(ns_terms, godag)
         except Exception as init_error:
             multi_logger("error", "TRANSFER_ANNOTS --- BMA_SIM --- Failed to initialize SsWang: %s",
             str(init_error))
@@ -1996,7 +2077,7 @@ def process_annotation(
 
     if anno_total:
         entry_primary_accession = annotation.get("entry", None)
-        target_sequence_continuous = ''.join([char.upper() for char in target_sequence if char.isalpha()])
+        target_sequence_continuous = continuous_sequence(target_sequence)
         if anno_type in ["DISULFID", "CROSSLNK", "SITE", "BINDING"] and paired_annot_pos_str is not None:
             paired_annotations = entry_annotations.get(paired_annot_pos_str, [])
             paired_annotation_dict = next(
