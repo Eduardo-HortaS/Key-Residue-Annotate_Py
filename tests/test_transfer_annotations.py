@@ -5047,7 +5047,7 @@ def test_prepare_go_set_consider_string(logger):
 ###T calculate_bma_similarity
 
 def test_calculate_bma_similarity_empty_set_a(logger, multi_logger):
-    """Test BMA similarity when first set is empty."""
+    """Test BMA similarity when first set is empty: no terms to compare, so None (not 0.0, which reads as dissimilar)."""
     mock_godag = MagicMock()
 
     result = calculate_bma_similarity(
@@ -5059,10 +5059,10 @@ def test_calculate_bma_similarity_empty_set_a(logger, multi_logger):
         namespace="BP"
     )
 
-    assert result == 0.0
+    assert result is None
 
 def test_calculate_bma_similarity_empty_set_b(logger, multi_logger):
-    """Test BMA similarity when second set is empty."""
+    """Test BMA similarity when second set is empty: None, as for the first set."""
     mock_godag = MagicMock()
 
     result = calculate_bma_similarity(
@@ -5074,7 +5074,7 @@ def test_calculate_bma_similarity_empty_set_b(logger, multi_logger):
         namespace="MF"
     )
 
-    assert result == 0.0
+    assert result is None
 
 def test_calculate_bma_similarity_identical_sets(logger, multi_logger, caplog):
     """Test BMA similarity when both sets are identical."""
@@ -5185,7 +5185,7 @@ def test_calculate_bma_similarity_single_items(logger, multi_logger):
 
 
 def test_calculate_bma_similarity_sswang_initialization_error(logger, multi_logger):
-    """Test BMA similarity when SsWang initialization fails."""
+    """Test BMA similarity when SsWang initialization fails: logged, and None (not computed), not 0.0."""
     mock_godag = MagicMock()
 
     set_a = {"GO:0004022", "GO:0008270"}
@@ -5206,11 +5206,11 @@ def test_calculate_bma_similarity_sswang_initialization_error(logger, multi_logg
         "TRANSFER_ANNOTS --- BMA_SIM --- Failed to initialize SsWang: %s",
         "Test error initializing SsWang"
     )
-    assert result == 0.0
+    assert result is None
 
 
 def test_calculate_bma_similarity_general_exception(logger, multi_logger):
-    """Test BMA similarity when a general exception occurs during calculation."""
+    """Test BMA similarity when a general exception occurs during calculation: logged, and None."""
     mock_godag = MagicMock()
 
     set_a = {"GO:0004022", "GO:0008270"}
@@ -5235,7 +5235,7 @@ def test_calculate_bma_similarity_general_exception(logger, multi_logger):
         "TRANSFER_ANNOTS --- BMA_SIM --- Error calculating BMA similarity: %s",
         "Test calculation error"
     )
-    assert result == 0.0
+    assert result is None
 
 def test_calculate_bma_similarity_wang_benchmark_mocked(logger, multi_logger):
     """Test BMA similarity with Wang's benchmark terms using proper mocking."""
@@ -5370,7 +5370,7 @@ def test_populate_go_data_wang_benchmark(
     assert "GO" in anno_data
     assert "MCRB_ECOLI" in anno_data["GO"]
     assert len(anno_data["GO"]["MCRB_ECOLI"]["terms"]) == 2
-    assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] == 0.0
+    assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] is None
     assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_mf"] == 0.6146
 
 def test_populate_go_data_wang_benchmark_mocked(
@@ -5414,7 +5414,7 @@ def test_populate_go_data_wang_benchmark_mocked(
             (anno_bp_terms, anno_mf_terms)
         ]
 
-        mock_bma_sim.side_effect = [0.0, expected_mf_similarity]  # BP is empty, mind
+        mock_bma_sim.side_effect = [None, expected_mf_similarity]  # BP is empty, mind: no similarity (None)
 
         populate_go_data_for_annotations(
             logger=logger,
@@ -5437,7 +5437,7 @@ def test_populate_go_data_wang_benchmark_mocked(
         anno_data = transfer_dict_populated_disulfid_post_conservation_inside_cleanup_Q9NU22["PF07728"]["sequence_id"]["sp|Q9NU22|MDN1_HUMAN"]["hit_intervals"]["325-451"]["annotations"]["positions"]["333"]["DISULFID | Intrachain (with C-246); in linked form"]
         assert "GO" in anno_data
         assert "MCRB_ECOLI" in anno_data["GO"]
-        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] == 0.0
+        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] is None
         assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_mf"] == expected_mf_similarity
 
 def test_populate_go_data_basic_match_mocked(
@@ -5477,7 +5477,7 @@ def test_populate_go_data_basic_match_mocked(
             (anno_bp_terms, anno_mf_terms)
         ]
 
-        mock_bma_sim.side_effect = [0.0, expected_mf_similarity]  # BP (empty), MF
+        mock_bma_sim.side_effect = [None, expected_mf_similarity]  # BP (empty: None), MF
 
         populate_go_data_for_annotations(
             logger=logger,
@@ -5501,7 +5501,7 @@ def test_populate_go_data_basic_match_mocked(
         assert "GO" in anno_data
         assert "MCRB_ECOLI" in anno_data["GO"]
         assert len(anno_data["GO"]["MCRB_ECOLI"]["terms"]["MF"]) == 2
-        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] == 0.0
+        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] is None
         assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_mf"] == expected_mf_similarity
 
 def test_populate_go_data_no_matches_mocked(
@@ -5530,8 +5530,8 @@ def test_populate_go_data_no_matches_mocked(
             (empty_terms, empty_terms),
             (empty_terms, empty_terms)
         ]
-        # Set up mock_bma_sim to return zero similarity
-        mock_bma_sim.return_value = 0.0
+        # Empty sets on both sides: no similarity to compute (None)
+        mock_bma_sim.return_value = None
 
         populate_go_data_for_annotations(
             logger=logger,
@@ -5555,8 +5555,8 @@ def test_populate_go_data_no_matches_mocked(
         assert "GO" in anno_data
         assert "MCRB_ECOLI" in anno_data["GO"]
         assert anno_data["GO"]["MCRB_ECOLI"]["terms"] == {'BP': {}, 'MF': {}}
-        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] == 0.0
-        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_mf"] == 0.0
+        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] is None
+        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_mf"] is None
 
 def test_populate_go_data_empty_target_gos_mocked(
     logger, multi_logger,
@@ -5595,8 +5595,37 @@ def test_populate_go_data_empty_target_gos_mocked(
         assert "MCRB_ECOLI" in anno_data["GO"]
         assert anno_data["GO"]["MCRB_ECOLI"]["status"] == "no_target_terms"
         assert anno_data["GO"]["MCRB_ECOLI"]["terms"] == {'BP': {}, 'MF': {}}
-        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] == 0.0
-        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_mf"] == 0.0
+        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] is None
+        assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_mf"] is None
+
+def test_populate_go_data_stores_none_without_terms_in_a_namespace(
+    logger, multi_logger,
+    transfer_dict_populated_disulfid_post_conservation_inside_cleanup_Q9NU22,
+    annotations_content_Q9NU22_PF07728
+):
+    """Test, without mocking calculate_bma_similarity, that a namespace with no target terms stores None (null in
+    the report) while a namespace with terms on both sides stores its similarity (identical sets: 1.0)"""
+    with patch("transfer_annotations.load_go_ontology", return_value=(MagicMock(), set())), \
+         patch("transfer_annotations.prepare_go_set") as mock_prepare_go_set:
+        mock_prepare_go_set.side_effect = [
+            (set(), {"GO:0046872"}),                 # target: no BP terms, one MF term
+            ({"GO:0006281"}, {"GO:0046872"}),        # donor: BP and the same MF term
+        ]
+        populate_go_data_for_annotations(
+            logger=logger,
+            multi_logger=multi_logger,
+            transfer_dict=transfer_dict_populated_disulfid_post_conservation_inside_cleanup_Q9NU22,
+            pfam_id=pfam_id_mock_Q9NU22,
+            target_name=target_name_mock_Q9NU22,
+            annotations=annotations_content_Q9NU22_PF07728,
+            go_terms_annot_key="0",
+            target_go_set={"GO:0046872"},
+            resource_dir=resource_dir_mock
+        )
+    anno_data = transfer_dict_populated_disulfid_post_conservation_inside_cleanup_Q9NU22["PF07728"]["sequence_id"]["sp|Q9NU22|MDN1_HUMAN"]["hit_intervals"]["325-451"]["annotations"]["positions"]["333"]["DISULFID | Intrachain (with C-246); in linked form"]
+    assert anno_data["GO"]["MCRB_ECOLI"]["status"] == "normal"
+    assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_bp"] is None
+    assert anno_data["GO"]["MCRB_ECOLI"]["wang_sem_sim_bma_mf"] == 1.0
 
 def test_populate_go_data_for_annotations_interval_without_annotations(logger, multi_logger):
     """Test an interval with no annotations, as kept by the union of a family whose extra donors

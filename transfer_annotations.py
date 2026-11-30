@@ -925,7 +925,7 @@ def prepare_go_set(
 
 def calculate_bma_similarity(
     logger: logging.Logger, multi_logger: Callable, set_a: set,
-    set_b: set, godag: GODag, namespace: str) -> float:
+    set_b: set, godag: GODag, namespace: str) -> Optional[float]:
     """Calculate Wang Best-Match Average (BMA) semantic similarity between GO term sets.
     We use Wang's method due to it not requiring information content (IC) values, which
     allows using the GO DAG structure alone for semantic similarity calculations
@@ -942,18 +942,18 @@ def calculate_bma_similarity(
         namespace: GO namespace (BP or MF, CC won't be used in the pipeline)
 
     Returns:
-        float: BMA similarity score (0-1)
+        BMA similarity score (0-1), or None when it cannot be computed: either set is empty (no GO terms to
+        compare in this namespace, which is not the same as completely dissimilar) or the calculation failed
+        (logged as an error).
 
     Note:
         Input sets MUST be pre-filtered to contain terms of the same namespace only
         (e.g., all BP terms or all MF terms). This function doesn't perform namespace
         separation, which is expected to be the caller responsibility.
     """
-    # Check for empty sets
-    if not set_a:
-        return 0.0
-    if not set_b:
-        return 0.0
+    # No terms on either side: nothing to compare (None, not 0.0, which would read as completely dissimilar)
+    if not set_a or not set_b:
+        return None
 
     # Identity case for identical sets
     if set_a == set_b:
@@ -971,7 +971,7 @@ def calculate_bma_similarity(
             multi_logger("error", "TRANSFER_ANNOTS --- BMA_SIM --- Failed to initialize SsWang: %s",
             str(init_error))
             logger.exception("Exception details for SsWang initialization failure")
-            return 0.0
+            return None
 
         sims_a_to_b = []
         sims_b_to_a = []
@@ -1011,7 +1011,7 @@ def calculate_bma_similarity(
     except Exception as e:
         multi_logger("error", "TRANSFER_ANNOTS --- BMA_SIM --- Error calculating BMA similarity: %s", str(e))
         logger.exception("Exception details for BMA similarity calculation")
-        return 0.0
+        return None
 
 def populate_go_data_for_annotations(
     logger: logging.Logger,
@@ -1051,8 +1051,8 @@ def populate_go_data_for_annotations(
     if not target_go_set:
         no_terms_placeholder = {
             "status": "no_target_terms",
-            "wang_sem_sim_bma_bp": 0.0,
-            "wang_sem_sim_bma_mf": 0.0,
+            "wang_sem_sim_bma_bp": None,
+            "wang_sem_sim_bma_mf": None,
             "terms": {"BP": {}, "MF": {}}
         }
 
@@ -1105,8 +1105,8 @@ def populate_go_data_for_annotations(
                             # Set a = target, set b = annotation
                             bma_similarity_bp = calculate_bma_similarity(logger, multi_logger, valid_target_go_set_bp, valid_anno_go_set_bp, godag, "BP")
                             bma_similarity_mf = calculate_bma_similarity(logger, multi_logger, valid_target_go_set_mf, valid_anno_go_set_mf, godag, "MF")
-                            bma_similarity_bp = round(bma_similarity_bp, 4)
-                            bma_similarity_mf = round(bma_similarity_mf, 4)
+                            bma_similarity_bp = None if bma_similarity_bp is None else round(bma_similarity_bp, 4)
+                            bma_similarity_mf = None if bma_similarity_mf is None else round(bma_similarity_mf, 4)
 
                             # Find matching terms between target and annotation - store + meanings
                             matched_go_info = {"BP": {}, "MF": {}}
