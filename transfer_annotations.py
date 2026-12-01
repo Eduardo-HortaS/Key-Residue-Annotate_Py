@@ -2720,7 +2720,8 @@ def main():
                 sys.exit(1)
 
     try:
-        if annotations == {"sequence_id": {}}:
+        annotations_mode = annotations != {"sequence_id": {}}
+        if not annotations_mode:
             # CONSERVATIONS ONLY PATH
             domain_logger.info("TRANSFER_ANNOTS --- MAIN --- No annotations file found - proceeding with conservations-only mode")
             transfer_dict = setup_for_conservations_only(domain_logger, multi_logger, hmmalign_lines, pfam_id)
@@ -2728,11 +2729,11 @@ def main():
             # ANNOTATIONS + CONSERVATIONS PATH
             domain_logger.debug("TRANSFER_ANNOTS --- MAIN --- Anno. + Cons. mode - Good ECO Codes to Filter by %s", good_eco_codes)
             transfer_dict = find_and_map_annots(domain_logger, multi_logger, hmmalign_lines, annotations, good_eco_codes)
-        if extras_merged and sentinel_no_annotations:
-            # The family has no annotations of its own: without the extras it would take the
-            # conservations-only mode, which keeps every interval in the alignment, while the
-            # annotations mode only keeps the intervals some annotation reaches. Union of both,
-            # so the intervals the extras do not reach keep their conservations.
+        if annotations_mode:
+            # The annotations mode only keeps the intervals some donor annotation reaches, while the
+            # conservations-only mode keeps every interval in the alignment. Union of both, so that every
+            # domain hit gets a report: the intervals no annotation reaches keep their conservations, whether
+            # the family's donors come from its seed, from the extras or from both.
             base_dict = setup_for_conservations_only(
                 domain_logger, multi_logger, hmmalign_lines, pfam_id)
             if base_dict:
@@ -2748,9 +2749,8 @@ def main():
                 n_base = sum(len(v.get("hit_intervals") or {})
                              for v in base_seqs.values())
                 domain_logger.info(
-                    "TRANSFER_ANNOTS --- MAIN --- %s: union of conservations-only "
-                    "+ extras' annotations -- %d intervals in total, %d with an "
-                    "annotation", pfam_id, n_base, reused)
+                    "TRANSFER_ANNOTS --- MAIN --- %s: %d intervals in total, %d reached by an annotation "
+                    "(the others keep their conservations)", pfam_id, n_base, reused)
                 transfer_dict = base_dict
 
         if not transfer_dict:
