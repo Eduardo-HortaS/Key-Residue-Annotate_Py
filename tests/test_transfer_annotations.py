@@ -9313,6 +9313,83 @@ def test_main_extra_donors_keep_intervals_they_do_not_reach(
         assert intervals["325-451"]["conservations"]["positions"] != {}
         assert intervals["672-798"]["conservations"]["positions"] != {}
 
+def write_seed_annotations(resource_dir, annotations):
+    """Gives the PF07728 resource tree written by write_extra_donors_inputs an annotations.json (seed donors)"""
+    with open(os.path.join(resource_dir, "PF07728", "annotations.json"), "w", encoding="utf-8") as f:
+        json.dump(annotations, f)
+
+def gap_out_annotated_columns(hmmalign_content, row, annotations):
+    """The aligned row with a gap at every column where some donor's annotated residue aligns, so that no
+    annotation can reach it"""
+    columns = set()
+    for line in hmmalign_content.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and "/" in parts[0] and "target/" not in parts[0] and parts[0].split("/")[0] in annotations:
+            positions = {int(p) for p in annotations[parts[0].split("/")[0]] if p != "0"}
+            position = int(parts[0].split("/")[1].split("-")[0]) - 1
+            for column, char in enumerate(parts[1]):
+                if char.isalpha():
+                    position += 1
+                    if position in positions:
+                        columns.add(column)
+    assert columns, "no annotated column found"
+    return "".join("-" if column in columns else char for column, char in enumerate(row))
+
+def test_main_seed_donors_keep_intervals_they_do_not_reach(
+    minimal_hmmalign_lines_fixture_Q9NU22, annotations_content_binding_fixture_Q9NU22_PF07728,
+    conservations_content_Q9NU22_PF07728, mapping_content_Q9NU22_and_H0YB80_domains
+):
+    """Test a family with annotations.json whose donors reach one of a target's two intervals: both intervals are
+    reported, the one no annotation reaches with its conservations (before, it was left out of the report)"""
+    with TemporaryDirectory() as tmp_dir:
+        target_line = [l for l in minimal_hmmalign_lines_fixture_Q9NU22.splitlines()
+                       if l.startswith("sp|Q9NU22|MDN1_HUMANtarget//325-451")][0]
+        name, row = target_line.split()
+        padding = target_line[len(name):len(target_line) - len(row)]
+        unreached_row = gap_out_annotated_columns(minimal_hmmalign_lines_fixture_Q9NU22, row,
+                                                  annotations_content_binding_fixture_Q9NU22_PF07728)
+        second_interval = name.replace("325-451", "672-798") + padding + unreached_row
+        hmmalign_content = minimal_hmmalign_lines_fixture_Q9NU22.replace("\n//", "\n" + second_interval + "\n//")
+        hmmalign_path, resource_dir, output_dir = write_extra_donors_inputs(
+            tmp_dir, hmmalign_content, conservations_content_Q9NU22_PF07728,
+            mapping_content_Q9NU22_and_H0YB80_domains, None, None)
+        write_seed_annotations(resource_dir, annotations_content_binding_fixture_Q9NU22_PF07728)
+        with patch("transfer_annotations.parse_arguments", return_value=main_args(tmp_dir, hmmalign_path, resource_dir, output_dir, False)), \
+             patch("transfer_annotations.load_go_ontology", return_value=(MagicMock(), set())):
+            main()
+
+        with open(os.path.join(output_dir, "PF07728", "PF07728_report.json"), encoding="utf-8") as f:
+            intervals = json.load(f)["sequences"]["sp|Q9NU22|MDN1_HUMAN"]["hit_intervals"]
+        assert set(intervals) == {"325-451", "672-798"}
+        assert intervals["325-451"]["annotations"]["positions"] != {}
+        assert intervals["325-451"]["conservations"]["positions"] != {}
+        assert intervals["672-798"]["annotations"] == {}
+        assert intervals["672-798"]["conservations"]["positions"] != {}
+
+def test_main_seed_donors_reaching_no_interval_still_report_every_hit(
+    minimal_hmmalign_lines_fixture_Q9NU22, conservations_content_Q9NU22_PF07728,
+    mapping_content_Q9NU22_and_H0YB80_domains
+):
+    """Test a family with annotations.json whose donors reach no interval (here: the donor is not in the
+    alignment): the hit is still reported with its conservations (before, the family wrote no report at all)"""
+    with TemporaryDirectory() as tmp_dir:
+        hmmalign_path, resource_dir, output_dir = write_extra_donors_inputs(
+            tmp_dir, minimal_hmmalign_lines_fixture_Q9NU22, conservations_content_Q9NU22_PF07728,
+            mapping_content_Q9NU22_and_H0YB80_domains, None, None)
+        write_seed_annotations(resource_dir, {"ABSENT_DONOR": {"100": [{"type": "BINDING", "description": "x",
+                                                                         "evidence": "ECO:0000255", "entry": "P00000",
+                                                                         "aminoacid": "K"}],
+                                                                "0": {"Molecular Function": {}, "Biological Process": {}}}})
+        with patch("transfer_annotations.parse_arguments", return_value=main_args(tmp_dir, hmmalign_path, resource_dir, output_dir, False)), \
+             patch("transfer_annotations.load_go_ontology", return_value=(MagicMock(), set())):
+            main()
+
+        with open(os.path.join(output_dir, "PF07728", "PF07728_report.json"), encoding="utf-8") as f:
+            intervals = json.load(f)["sequences"]["sp|Q9NU22|MDN1_HUMAN"]["hit_intervals"]
+        assert set(intervals) == {"325-451"}
+        assert intervals["325-451"]["annotations"] == {}
+        assert intervals["325-451"]["conservations"]["positions"] != {}
+
 def test_main_extra_donors_in_alignment_without_flag(
     minimal_hmmalign_lines_fixture_Q9NU22, annotations_content_binding_fixture_Q9NU22_PF07728,
     conservations_content_Q9NU22_PF07728, mapping_content_Q9NU22_and_H0YB80_domains
