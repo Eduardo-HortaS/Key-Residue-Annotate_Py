@@ -115,6 +115,18 @@ PF*_ranges.json: versions of the PF*_report.json files for consumption by Nighti
 
 iprscan.tsv: internally used, but may be consumed by downstream analyses. The same can be said of any other requested formats (JSON, XML, GFF3) from InterProScan.
 
+## Post-processing: group site profile
+
+group_site_profile.py profiles annotated sites over groups of input sequences that you define (clusters, subfamilies, clades). It runs after KRA, reads its output folder and writes nothing into it:
+
+```bash
+python group_site_profile.py --kra-out <KRA output folder> --groups groups.tsv --output-dir <new folder> [--label TEXT]
+```
+
+groups.tsv has two columns, sequence_id (exactly as in the FASTA header given to KRA) and group, and must list every sequence of the run. For each family, alignment column and annotation, every member is counted as match (KRA hit), miss, not_transferred (a residue but no transferred annotation there, e.g. when the member is the only donor), gap or no_domain. Each group is then compared with the rest of the run (Fisher's exact test, Benjamini-Hochberg within each family). Members of a family share alignment columns only within one run, so profile all groups in a single run. Profiles of different runs line up on the HMM match state, which every row carries. A "seed" view repeats the counts using only annotations supported by seed donors.
+
+Outputs: units.tsv (one row per site, view and group), members.tsv (one row per site, view and member with the domain, with the interval and position of that member's own PF*_ranges.json), group_summary.tsv and profile.json (the same content, versioned, with model length, consensus strings per group and a stable unit_id per site, for a Nightingale viewer). The profile is descriptive: groups that follow lineage show lineage-specific residues, so read it together with the group sizes.
+
 
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.15858571.svg)](https://doi.org/10.5281/zenodo.15858571)
