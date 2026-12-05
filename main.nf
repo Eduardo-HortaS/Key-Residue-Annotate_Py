@@ -180,6 +180,22 @@ workflow {
     if (!params.resources) {
         error "Please provide the resources directory using --resources"
     }
+    if (!(params.identity_detail in ['off', 'summary', 'full'])) {
+        error "--identity_detail must be off, summary or full (got '${params.identity_detail}')"
+    }
+
+    //
+    // RUN-LEVEL SETTINGS: identity level and definition, as executor.py writes them (utils.kra_settings);
+    // not written when identity is off, so such a run's outputs are those of KRA before the option existed
+    //
+    if (params.identity_detail != 'off') {
+        def settings_file = file("${params.outdir}/pipeline_info/kra_settings.json")
+        settings_file.parent.mkdirs()
+        settings_file.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
+            identity_detail    : params.identity_detail,
+            identity_definition: "Percentage of the target's residues in the match columns of the domain hit (upper-case letters in the hmmalign alignment) that the donor has identical in the same column. Domain-level, not full-length; dividing by the target's residues keeps a short donor fragment from scoring high. Rounded to 2 decimals."
+        ]))
+    }
 
     //
     // CREATE INPUT CHANNELS

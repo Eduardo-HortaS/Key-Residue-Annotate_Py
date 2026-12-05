@@ -1,0 +1,351 @@
+"""
+Integration tests for donor identity (--identity-detail off|summary|full) on the real fixture (tests/fixture/),
+through executor.py and Nextflow, without and with extra donors.
+
+tests/fixture/reference_outputs_main_1a03516.tar.gz holds every per-family report, range view and aggregated report
+that KRA main 1a03516 (before identity existed) wrote on this fixture, through executor.py, which equals Nextflow's
+(checked when the archive was made). Against it:
+- off reproduces those outputs exactly, key order included, apart from the order of GO terms inside a GO block
+  (main wrote them from a set, in an order that changed from run to run; they are now sorted);
+- summary and full change nothing but the identity fields they add (essentials.best_identity, "identity" on each
+  representative, the donor list at full, donor_identity per domain hit), the representatives (rep_*) of each
+  group, now the most identical donor row, and the GO blocks keyed by those representatives.
+Identity values are recomputed here from each run's own alignment, with an independent copy of the validation
+scorer's rule, and the closest donor from the fixture's annotations, so the reports are checked at the depth a
+consumer reads them.
+"""
+
+import glob
+import json
+import os
+import tarfile
+
+import pytest
+
+from test_pipeline_fixture import (FIXTURE_DIR, FIXTURE_RESOURCES, HMMER_AVAILABLE, NEXTFLOW_AVAILABLE,
+                                   compare_outputs, executor_only_files, output_files,
+                                   run_executor_on_fixture, run_nextflow_on_fixture)
+from test_donor_identity import scorer_identity
+from utils import kra_settings
+
+REFERENCE = os.path.join(FIXTURE_DIR, "reference_outputs_main_1a03516.tar.gz")
+ARMS = {"off": False, "on": True}
+NEW_KEYS = ("identity", "donor_identity", "best_identity")
+
+
+@pytest.fixture(scope="module")
+def runs(tmp_path_factory):
+    """run(path, arm, level) -> output folder, each run made once per module"""
+    cache = {}
+
+    def run(path, arm, level):
+        if (path, arm, level) not in cache:
+            if not HMMER_AVAILABLE or (path == "nextflow" and not NEXTFLOW_AVAILABLE):
+                pytest.skip("HMMER or Nextflow not found")
+            folder = str(tmp_path_factory.mktemp(f"{path}_{arm}_{level}"))
+            runner = run_executor_on_fixture if path == "executor" else run_nextflow_on_fixture
+            cache[(path, arm, level)] = runner(folder, extra_donors=ARMS[arm], identity_detail=level)
+        return cache[(path, arm, level)]
+    return run
+
+
+@pytest.fixture(scope="module")
+def reference():
+    """{arm: {relative path: JSON}} of KRA main 1a03516 on the fixture"""
+    data = {"off": {}, "on": {}}
+    with tarfile.open(REFERENCE) as archive:
+        for member in archive.getmembers():
+            if member.isfile():
+                arm, relative = member.name.split("/", 1)
+                data[arm][relative] = json.load(archive.extractfile(member))
+    return data
+
+
+def report_outputs(output_dir):
+    """{relative path: JSON} of the files in the reference: per-family reports, range views, aggregated reports"""
+    wanted = ("_report.json", "_ranges.json", "aggregated_report.json")
+    return {rel: json.load(open(path, encoding="utf-8")) for (kind, rel), path in output_files(output_dir).items()
+            if kind == "sequence" and rel.endswith(wanted)}
+
+
+def without_identity(data, drop_reps=False):
+    """The data without the identity fields; with drop_reps, also without rep_* names and GO blocks"""
+    if isinstance(data, dict):
+        return {k: without_identity(v, drop_reps) for k, v in data.items()
+                if k not in NEW_KEYS and not (drop_reps and (k.startswith("rep_") or k == "GO"))}
+    if isinstance(data, list):
+        return [without_identity(v, drop_reps) for v in data]
+    return data
+
+
+def report_entries(outputs):
+    """(sequence file, family, interval, position, annotation id) -> (entry, interval dict), per-family reports only"""
+    entries = {}
+    for rel, data in outputs.items():
+        if not rel.endswith("_report.json") or rel.endswith("aggregated_report.json"):
+            continue
+        for family, body in data["domain"].items():
+            for interval_key, interval in (body.get("hit_intervals") or {}).items():
+                for position, by_id in ((interval.get("annotations") or {}).get("positions") or {}).items():
+                    for anno_id, entry in by_id.items():
+                        entries[(rel, family, interval_key, position, anno_id)] = (entry, interval)
+    return entries
+
+
+# ---------------------------------------------------------------- off = main before identity
+
+def go_terms_sorted(data):
+    """The data with only the GO term maps (GO -> donor -> terms -> BP/MF) sorted, every other order kept: KRA
+    iterates a set of GO term strings when it writes them, so their order follows Python's per-process string
+    hashing and differs between any two runs, of main as well"""
+    if isinstance(data, dict):
+        return {k: ({ns: dict(sorted(t.items())) for ns, t in v.items()}
+                    if k == "terms" and isinstance(v, dict) and set(v) <= {"BP", "MF"} else go_terms_sorted(v))
+                for k, v in data.items()}
+    if isinstance(data, list):
+        return [go_terms_sorted(v) for v in data]
+    return data
+
+
+@pytest.mark.parametrize("path", ["executor", "nextflow"])
+@pytest.mark.parametrize("arm", ["off", "on"])
+def test_off_reproduces_main_exactly(runs, reference, path, arm):
+    outputs = report_outputs(runs(path, arm, "off"))
+    assert set(outputs) == set(reference[arm])
+    for rel in reference[arm]:
+        # order-sensitive: the same keys in the same order, as text, GO term order aside
+        assert json.dumps(go_terms_sorted(outputs[rel])) == json.dumps(go_terms_sorted(reference[arm][rel])), rel
+    assert not os.path.exists(os.path.join(runs(path, arm, "off"), "pipeline_info", "kra_settings.json"))
+
+
+# ---------------------------------------------------------------- summary and full only add
+
+@pytest.mark.parametrize("path", ["executor", "nextflow"])
+@pytest.mark.parametrize("arm", ["off", "on"])
+@pytest.mark.parametrize("level", ["summary", "full"])
+def test_levels_change_only_identity_reps_and_go(runs, reference, path, arm, level):
+    outputs = report_outputs(runs(path, arm, level))
+    assert set(outputs) == set(reference[arm])
+    for rel in reference[arm]:
+        assert (json.dumps(go_terms_sorted(without_identity(outputs[rel], drop_reps=True)))
+                == json.dumps(go_terms_sorted(without_identity(reference[arm][rel], drop_reps=True)))), rel
+
+
+@pytest.mark.parametrize("level", ["off", "summary", "full"])
+def test_go_terms_are_sorted(runs, level):
+    """GO terms are written sorted. The fixture's GO blocks hold at most one term each, so this guards the format
+    only; blocks with several terms are checked on real data (identity_dev compare_levels.py)"""
+    checked = 0
+    for rel, data in report_outputs(runs("executor", "on", level)).items():
+        stack = [data]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                terms = node.get("terms")
+                if isinstance(terms, dict) and set(terms) <= {"BP", "MF"}:
+                    for by_term in terms.values():
+                        assert list(by_term) == sorted(by_term), rel
+                        checked += 1
+                stack.extend(node.values())
+            elif isinstance(node, list):
+                stack.extend(node)
+    assert checked > 0
+
+
+@pytest.mark.parametrize("arm", ["off", "on"])
+def test_reps_and_go_follow_identity(runs, reference, arm):
+    """GO blocks are keyed by the evidence representatives and, for a donor main also compared, hold the same values;
+    representatives do change on the fixture"""
+    full = report_entries(report_outputs(runs("executor", arm, "full")))
+    main = report_entries(reference[arm])
+    changed = 0
+    for key, (entry, _) in full.items():
+        old_entry = main[key][0]
+        assert set(entry["evidence"]) == set(old_entry["evidence"]), key
+        reps = {rep["rep_mnemo_name"] for rep in entry["evidence"].values()}
+        assert set(entry.get("GO", {})) <= reps, key
+        for donor, go in entry.get("GO", {}).items():
+            if donor in old_entry.get("GO", {}):
+                assert go_terms_sorted(go) == go_terms_sorted(old_entry["GO"][donor]), (key, donor)
+        changed += sum(rep["rep_mnemo_name"] != old_entry["evidence"][code]["rep_mnemo_name"]
+                       for code, rep in entry["evidence"].items())
+    assert changed > 0
+
+
+@pytest.mark.parametrize("path", ["executor", "nextflow"])
+@pytest.mark.parametrize("arm", ["off", "on"])
+def test_summary_is_full_without_donor_lists(runs, path, arm):
+    summary = report_outputs(runs(path, arm, "summary"))
+    full = report_outputs(runs(path, arm, "full"))
+
+    def drop_donor_lists(data):   # the entry-level donor list is the only dict-valued "identity"
+        if isinstance(data, dict):
+            return {k: drop_donor_lists(v) for k, v in data.items() if not (k == "identity" and isinstance(v, dict))}
+        if isinstance(data, list):
+            return [drop_donor_lists(v) for v in data]
+        return data
+    for rel in full:
+        assert json.dumps(summary[rel]) == json.dumps(drop_donor_lists(full[rel])), rel
+
+
+# ---------------------------------------------------------------- identity values at consumer depth
+
+def alignment_rows(output_dir, family):
+    """({target name: {interval: row}}, {donor mnemonic: [rows]}) from the run's own hmmalign alignment"""
+    path = glob.glob(os.path.join(output_dir, family, f"{family}_hmmalign.sth"))[0]
+    targets, donors = {}, {}
+    for line in open(path, encoding="utf-8"):
+        if not line.strip() or line.startswith("#") or line.startswith("//"):
+            continue
+        name, row = line.split()[:2]
+        if "target/" in name:
+            target, interval = name.split("target/")[0], name.split("/")[-1]
+            targets.setdefault(target, {})[interval] = row
+        else:
+            donors.setdefault(name.split("/")[0], []).append(row)
+    return targets, donors
+
+
+def annotated_donors(family, extras):
+    """{mnemonic: accession} of the donors with annotations: annotations.json, plus extra_donors.json with extras"""
+    donors = {}
+    files = ["annotations.json"] + (["extra_donors.json"] if extras else [])
+    for name in files:
+        path = os.path.join(FIXTURE_RESOURCES, family, name)
+        if not os.path.isfile(path):
+            continue
+        data = json.load(open(path, encoding="utf-8"))
+        if data == {"sequence_id": {}}:
+            continue
+        for mnemo, positions in data.items():
+            accession = next((a.get("entry") for pos, annotations in positions.items() if pos != "0" and isinstance(annotations, list)
+                              for a in annotations if isinstance(a, dict) and a.get("entry")), None)
+            donors.setdefault(mnemo, accession)
+    return donors
+
+
+def rep_groups(entry):
+    """Every representative of an entry: evidence codes, paired positions, additional-key values"""
+    groups = list((entry.get("evidence") or {}).values()) + list((entry.get("paired_position") or {}).values())
+    for by_value in (entry.get("additional_keys") or {}).values():
+        groups += list(by_value.values())
+    return groups
+
+
+@pytest.mark.parametrize("arm", ["off", "on"])
+def test_identity_values_recomputed_from_alignment(runs, reference, arm):
+    """At full: every identity in the reports is the identity of one of that donor's rows to the target's row,
+    recomputed from the run's alignment; donor lists, best_identity, representatives and the closest donor agree"""
+    output_dir = runs("executor", arm, "full")
+    main = report_entries(reference[arm])
+    outputs = report_outputs(output_dir)
+    checked = {"donors": 0, "reps": 0, "hits": 0, "reps_vs_main": 0}
+    tiers = ("seed", "non_seed") if ARMS[arm] else ("seed",)
+    for rel, data in outputs.items():
+        if not rel.endswith("_report.json") or rel.endswith("aggregated_report.json"):
+            continue
+        target = data["sequence_id"]
+        accession, mnemonic = target.split("|")[1], target.split("|")[2]
+        for family, body in data["domain"].items():
+            targets, rows = alignment_rows(output_dir, family)
+            candidates = {m: a for m, a in annotated_donors(family, ARMS[arm]).items()
+                          if m in rows and a != accession and m != mnemonic}
+            for interval_key, interval in body["hit_intervals"].items():
+                target_row = targets[target][interval_key]
+                row_ids = {m: [round(scorer_identity(target_row, r), 2) for r in rows[m]] for m in rows}
+                per_donor = {m: max(row_ids[m]) for m in candidates}
+                donor_identity = interval["donor_identity"]
+                assert donor_identity["donors_compared"] == len(candidates), (rel, interval_key)
+                if candidates:
+                    closest = donor_identity["closest"]
+                    assert closest["identity"] == max(per_donor.values()), (rel, interval_key)
+                    assert per_donor[closest["rep_mnemo_name"]] == closest["identity"]
+                    assert closest["rep_primary_accession"] == candidates[closest["rep_mnemo_name"]]
+                else:
+                    assert donor_identity["closest"] is None
+                checked["hits"] += 1
+                for position, by_id in ((interval.get("annotations") or {}).get("positions") or {}).items():
+                    for anno_id, entry in by_id.items():
+                        donors = {}
+                        assert set(entry["identity"]) <= set(tiers)
+                        for tier, by_donor in entry["identity"].items():
+                            assert list(by_donor) == sorted(by_donor, key=lambda m: (-by_donor[m], m))
+                            for m, identity in by_donor.items():
+                                assert m in candidates and identity in row_ids[m], (rel, m, identity)
+                                donors[m] = identity
+                                checked["donors"] += 1
+                        best = entry["essentials"]["best_identity"]
+                        assert best == max(donors.values()) <= donor_identity["closest"]["identity"]
+                        assert len(donors) <= entry["essentials"]["count"]
+                        for rep in rep_groups(entry):
+                            m = rep["rep_mnemo_name"]
+                            assert m in donors and rep["identity"] in row_ids[m] and rep["identity"] <= donors[m]
+                            assert rep["rep_primary_accession"] == candidates[m]
+                            checked["reps"] += 1
+                        assert best == max(rep["identity"] for rep in entry["evidence"].values())
+                        # a representative never less identical than main's, where main's donor has one row
+                        old = main[(rel, family, interval_key, position, anno_id)][0]["evidence"]
+                        for code, rep in entry["evidence"].items():
+                            old_donor = old[code]["rep_mnemo_name"]
+                            if len(rows.get(old_donor, [])) == 1:
+                                assert rep["identity"] >= row_ids[old_donor][0], (rel, position, code)
+                                checked["reps_vs_main"] += 1
+    assert all(checked.values()), checked
+
+
+# ---------------------------------------------------------------- views
+
+@pytest.mark.parametrize("arm", ["off", "on"])
+@pytest.mark.parametrize("level", ["summary", "full"])
+def test_views_follow_reports_per_position(runs, arm, level):
+    outputs = report_outputs(runs("executor", arm, level))
+    entries = report_entries(outputs)
+    checked = 0
+    for rel, view in outputs.items():
+        if not rel.endswith("_ranges.json"):
+            continue
+        report_rel = rel.replace("_ranges.json", "_report.json")
+        for family, by_interval in view["domain"].items():
+            for interval_key, interval_view in by_interval.items():
+                for anno_id, by_range in ((interval_view.get("data") or {}).get("annotations") or {}).items():
+                    for range_data in by_range.values():
+                        assert "identity" not in range_data   # donor lists stay in the reports
+                        for position in range_data.get("hit", {}):
+                            entry = entries[(report_rel, family, interval_key, position, anno_id)][0]
+                            assert range_data["essentials"]["best_identity"][position] == entry["essentials"]["best_identity"]
+                            checked += 1
+    assert checked > 0
+
+
+# ---------------------------------------------------------------- settings and both paths
+
+@pytest.mark.parametrize("path", ["executor", "nextflow"])
+@pytest.mark.parametrize("level", ["summary", "full"])
+def test_settings_file(runs, path, level):
+    with open(os.path.join(runs(path, "off", level), "pipeline_info", "kra_settings.json"), encoding="utf-8") as f:
+        assert json.load(f) == kra_settings(level)
+
+
+@pytest.mark.parametrize("arm", ["off", "on"])
+@pytest.mark.parametrize("level", ["off", "full"])
+def test_nextflow_reproduces_executor(runs, arm, level):
+    """summary is covered by test_pipeline_fixture (the default level)"""
+    comparison = compare_outputs(runs("executor", arm, level), runs("nextflow", arm, level))
+    assert comparison["different"] == []
+    assert comparison["only_nextflow"] == []
+    assert {os.path.basename(rel) for _, rel in comparison["only_executor"]} <= executor_only_files
+
+
+def test_executor_rejects_unknown_level(tmp_path):
+    if not HMMER_AVAILABLE:
+        pytest.skip("HMMER not found")
+    with pytest.raises(AssertionError, match="Invalid identity_detail value: 'partial'"):
+        run_executor_on_fixture(str(tmp_path), identity_detail="partial")
+    assert not os.path.exists(os.path.join(str(tmp_path), "out", "pipeline_info", "kra_settings.json"))
+
+
+def test_nextflow_rejects_unknown_level(tmp_path):
+    if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
+        pytest.skip("HMMER or Nextflow not found")
+    with pytest.raises(AssertionError, match="--identity_detail must be off, summary or full"):
+        run_nextflow_on_fixture(str(tmp_path), identity_detail="partial")

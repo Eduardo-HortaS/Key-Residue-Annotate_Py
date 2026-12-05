@@ -72,6 +72,10 @@ def merge_nested_data(source: Dict, target: Dict, pos_str: str) -> None:
         target["hit"][pos_str] = source["hit"]
 
     for key, value in source.items():
+        if key == "identity" and isinstance(value, dict):
+            # Every supporting donor's identity (transfer_annotations.py --identity-detail full) stays in the
+            # per-family report only; essentials.best_identity is kept per position below, like count
+            continue
         if isinstance(value, dict):
             if key not in target:
                 target[key] = defaultdict(dict)
@@ -83,6 +87,8 @@ def merge_nested_data(source: Dict, target: Dict, pos_str: str) -> None:
                 track_position_data(target, key, pos_str, value, "annot_residue")
             if "target_residue" in value:
                 track_position_data(target, key, pos_str, value, "target_residue")
+            if "best_identity" in value:
+                track_position_data(target, key, pos_str, value, "best_identity")
 
             if key == "GO":
                 if pos_str not in target["GO"]:
@@ -94,7 +100,7 @@ def merge_nested_data(source: Dict, target: Dict, pos_str: str) -> None:
             merge_nested_data(value, target[key], pos_str)
         else:
             # Skip specially handled keys that CAN appear outside of a value dict
-            if key not in ["count", "hit", "GO", "annot_residue", "target_residue"]:
+            if key not in ["count", "hit", "GO", "annot_residue", "target_residue", "best_identity"]:
                 target[key] = value
 
 def aggregate_range_positions(interval_dict: Dict, range_id: str, range_tuple: Tuple[int, int],

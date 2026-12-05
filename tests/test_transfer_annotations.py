@@ -3550,6 +3550,7 @@ def test_parse_arguments_required():
         output_dir="/home/user/results/human/PF07728/",
         eco_codes=[],
         extra_donors=False,
+        identity_detail="summary",
         debug=False,
         log="logs/transfer_annotations.log"
     )
@@ -3913,6 +3914,7 @@ def test_find_and_map_annots_basic_case(annotations_content_binding_fixture_Q9NU
             entry_annotations=annotations_content_binding_fixture_Q9NU22_PF07728["MCRB_ECOLI"],
             transfer_dict={},
             processed_annotations=set(),
+            donor_identity=None
         )
 
 def test_find_and_map_annots_no_target_sequence(annotations_content_binding_fixture_Q9NU22_PF07728, logger, multi_logger):
@@ -6638,6 +6640,7 @@ def test_map_and_filter_without_paired_positions(
             processed_annotations=set(),
             counter_target_pos=ANY,  # These are set within the function
             counter_annot_pos=ANY,
+            donor_identity=None
         )
 
         # Since the function doesn't return anything in this case
@@ -6858,7 +6861,8 @@ def test_add_to_transfer_dict_disulfid_single_mocked_helper(
             anno_total=anno_total,
             entry_mnemo_name=entry_mnemo_name_mock_Q9NU22,
             entry_primary_accession=entry_primary_accesion_mock_Q9NU22,
-            additional_keys={}
+            additional_keys={},
+            donor_identity=None
         )
 
 def test_add_to_transfer_dict_disulfid_paired_mocked_helper(
@@ -6909,7 +6913,8 @@ def test_add_to_transfer_dict_disulfid_paired_mocked_helper(
                 anno_total=anno_total,
                 entry_mnemo_name=entry_mnemo_name_mock_Q9NU22,
                 entry_primary_accession=entry_primary_accesion_mock_Q9NU22,
-                additional_keys={}
+                additional_keys={},
+                donor_identity=None
             ),
             call(
                 hit=True,
@@ -6920,7 +6925,8 @@ def test_add_to_transfer_dict_disulfid_paired_mocked_helper(
                 anno_total=paired_anno_total,
                 entry_mnemo_name=entry_mnemo_name_mock_Q9NU22,
                 entry_primary_accession=entry_primary_accesion_mock_Q9NU22,
-                additional_keys={}
+                additional_keys={},
+                donor_identity=None
             )
         ]
 
@@ -7585,6 +7591,7 @@ def test_process_annotation_basic_single(
             anno_total=mock_make_anno_total["anno_total"],
             entry_mnemo_name=entry_mnemo_name_mock_Q9NU22,
             entry_primary_accession=entry_primary_accesion_mock_Q9NU22,
+            donor_identity=None
         )
 
         assert ("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "201", "329", "BINDING") in processed_annotations
@@ -7694,7 +7701,8 @@ def test_process_annotation_paired_failure(
             entry_primary_accession=entry_primary_accesion_mock_Q9NU22,
             paired_position_res_hit=False,
             paired_anno_id="DISULFID | Intrachain (with C-205); in linked form",
-            paired_anno_total=mock_map_filter_disulfid_return[1]["anno_total"]
+            paired_anno_total=mock_map_filter_disulfid_return[1]["anno_total"],
+            donor_identity=None
         )
 
         assert ("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "205", "333", "DISULFID", "match_column") in processed_annotations
@@ -7788,7 +7796,8 @@ def test_process_annotation_paired_success(
             entry_primary_accession=entry_primary_accesion_mock_Q9NU22,
             paired_position_res_hit=True,
             paired_anno_id="DISULFID | Intrachain (with C-205); in linked form",
-            paired_anno_total=mock_map_filter_disulfid_return[1]["anno_total"]
+            paired_anno_total=mock_map_filter_disulfid_return[1]["anno_total"],
+            donor_identity=None
         )
 
         assert ("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "205", "333", "DISULFID", "match_column") in processed_annotations
@@ -7864,7 +7873,8 @@ def test_process_annotation_paired_no_paired_dict(
             entry_primary_accession=entry_primary_accesion_mock_Q9NU22,
             paired_position_res_hit=False,
             paired_anno_id=None,
-            paired_anno_total=None
+            paired_anno_total=None,
+            donor_identity=None
         )
 
         assert ("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "205", "333", "DISULFID", "match_column") in processed_annotations
@@ -8606,7 +8616,8 @@ def test_validate_annotations_process_annotation_parameters(
                 index=14,
                 target_residue="G",
                 processed_annotations=set(),
-                annotation_key=("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "201", "329", "BINDING", "match_column")
+                annotation_key=("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "201", "329", "BINDING", "match_column"),
+                donor_identity=None
             ),
             call(
                 res_hit=True,
@@ -8629,7 +8640,8 @@ def test_validate_annotations_process_annotation_parameters(
                 index=15,
                 target_residue="P",
                 processed_annotations=set(),
-                annotation_key=("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "202", "330", "BINDING", "match_column")
+                annotation_key=("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "202", "330", "BINDING", "match_column"),
+                donor_identity=None
             )
         ]
 
