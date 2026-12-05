@@ -78,8 +78,10 @@ eco_codes =
 """
 
 
-def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False) -> str:
-    """Runs executor.py on the fixture inside run_dir and returns its output directory."""
+def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
+                            identity_detail: str = None) -> str:
+    """Runs executor.py on the fixture inside run_dir and returns its output directory.
+    identity_detail: off|summary|full, or None for the default (summary)."""
     output_dir = os.path.join(run_dir, "out")
     resource_dir = os.path.join(run_dir, "resources")
     shutil.copytree(FIXTURE_RESOURCES, resource_dir)
@@ -101,6 +103,8 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
             f.write("extra_donors = true\n")
         if debug:
             f.write("debug = true\n")
+        if identity_detail:
+            f.write(f"identity_detail = {identity_detail}\n")
 
     result = subprocess.run([sys.executable, "executor.py", "-c", config_path], cwd=REPO_DIR,
                             env=RUN_ENV, capture_output=True, text=True, check=False)
@@ -108,8 +112,10 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
     return output_dir
 
 
-def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False) -> str:
-    """Runs main.nf on the fixture inside run_dir and returns its --outdir."""
+def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
+                            identity_detail: str = None) -> str:
+    """Runs main.nf on the fixture inside run_dir and returns its --outdir.
+    identity_detail: off|summary|full, or None for the default (summary)."""
     output_dir = os.path.join(run_dir, "results")
     resource_dir = os.path.join(run_dir, "resources")
     shutil.copytree(FIXTURE_RESOURCES, resource_dir)
@@ -124,6 +130,8 @@ def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
         command.append("--extra_donors")
     if debug:
         command.append("--debug")
+    if identity_detail:
+        command += ["--identity_detail", identity_detail]
     result = subprocess.run(command, cwd=run_dir, env=RUN_ENV, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
     return output_dir

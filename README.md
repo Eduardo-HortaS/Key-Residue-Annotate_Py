@@ -79,6 +79,18 @@ Instead of running InterProScan, precomputed results can be given with `--iprsca
 
 By default, annotations come only from the Swiss-Prot proteins in each domain's seed alignment. With `extra_donors = true` in the INI file (`--extra-donors` for executor.py, `--extra_donors` for Nextflow), Swiss-Prot reviewed proteins that carry the domain but are not in its seed are also used as donors, from each domain's `extra_donors.fasta` and `extra_donors.json` in resource_dir. This finds more annotations at a cost in precision. Every transferred annotation records which kind of donor supported it (`provenance`: seed, non_seed), and the PF*_ranges.json files carry a seed-only index (`annotations_seed`), so results can be filtered afterwards; annotations supported by both kinds of donor are the most reliable.
 
+### Donor identity
+
+Transferred annotations are more often right when the donor is close to the target. KRA therefore reports, for each transferred annotation, how identical its supporting donors are to the target's domain hit. Identity is the percentage of the target's residues in the match columns of the domain hit (upper-case letters in the hmmalign alignment) that the donor has identical in the same column, rounded to 2 decimals. It is measured over the domain, not the full proteins, and dividing by the target's residues keeps a short donor fragment from scoring high.
+
+The level of detail is set with `identity_detail` in the INI file (`--identity-detail` for executor.py, `--identity_detail` for Nextflow):
+
+- `summary` (default): the representative donor of each evidence code, paired position and additional key (`rep_primary_accession`, `rep_mnemo_name`) is the most identical donor of that group rather than the first one met, and carries its `identity`; each annotation gets `essentials.best_identity`, the identity of its closest supporting donor (the highest among its evidence representatives). GO terms are compared against the evidence representatives, so against the closest donor of each evidence code.
+- `full`: as summary, plus `identity`, every supporting donor's identity grouped by tier (`seed`, `non_seed`, as in `provenance`; `unknown` if the seed alignment could not be read), most identical first. These are the distinct donors behind `essentials.count`; `count` can be larger when a donor's domain occurs more than once in it, and such a donor is listed with its highest identity, while each representative carries the identity of the copy that supplied that evidence code.
+- `off`: no identity is computed and no field is added; representatives are the first donor met, as before this option existed.
+
+Each domain hit also gets `donor_identity` (summary and full): `closest`, the most identical donor with annotations in the family (seed, plus extra donors when used), whether or not it supports any annotation on this hit, and `donors_compared`, how many such donors were compared; the target's own protein is never counted. In PF*_ranges.json, `essentials.best_identity` is kept per position, like `count`. The level and the identity definition are written to `pipeline_info/kra_settings.json` in the output folder.
+
 ## Overview
 
 executor.py: controller script for all scripts in the pipeline. The Nextflow workflow (main.nf, with its modules in modules/local/) runs the same scripts and is the recommended way to run the pipeline.
@@ -107,7 +119,9 @@ decorators.py: contains decorators used for future optimizations.
 
 Currently, the output files include:
 
-PF*_report.json: transferred annotations and metadata per domain for a sequence, containing only data for subsequences that were hits for that domain. Each annotation records its supporting donors and their provenance (seed or extra donors).
+PF*_report.json: transferred annotations and metadata per domain for a sequence, containing only data for subsequences that were hits for that domain. Each annotation records its supporting donors and their provenance (seed or extra donors). With `identity_detail` summary or full, it also records how identical they are to the target (see Donor identity).
+
+pipeline_info/kra_settings.json: the identity level and definition used for the run (not written when `identity_detail` is off).
 
 aggregated_report.json: groups the same data as the files above, but for the whole sequence and all hits across domains.
 

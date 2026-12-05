@@ -34,7 +34,7 @@ import logging
 from typing import Optional
 from configparser import ConfigParser
 from joblib import Parallel, delayed
-from utils import get_logger
+from utils import get_logger, IDENTITY_LEVELS, write_kra_settings
 
 def load_config(config_file=None):
     """Load configuration from INI file"""
@@ -86,6 +86,8 @@ def load_config(config_file=None):
             fallback=False),
             "eco_codes": config.get("Parameters", "eco_codes",
             fallback="").split(),
+            "identity_detail": config.get("Parameters", "identity_detail",
+            fallback="summary"),
         }
     return {}
 
@@ -150,6 +152,10 @@ def parse_arguments():
     parser.add_argument("--trim", action="store_true",
                         help="Flag to enable trimming in hmmalign",
                         required=False)
+    parser.add_argument("--identity-detail", choices=IDENTITY_LEVELS, default="summary",
+                        help="Donor identity in the reports: summary (default), full or off (outputs as before "
+                             "this option existed). See transfer_annotations.py --help.",
+                        required=False)
     parser.add_argument("--debug", action="store_true",
                         help="Write the detailed DEBUG logs in every step (very large on big families). By default "
                              "the logs are INFO: what each step did, its counts, warnings and errors",
@@ -185,6 +191,9 @@ def parse_arguments():
         valid_cutoffs = ["noise", "gathering", "trusted"]
         if not isinstance(config["bit_cutoffs"], str) or config["bit_cutoffs"] not in valid_cutoffs:
             parser.error(f"Invalid bit_cutoffs value: '{config['bit_cutoffs']}'. Must be one of: {', '.join(valid_cutoffs)}")
+
+    if config.get("identity_detail", "summary") not in IDENTITY_LEVELS:
+        parser.error(f"Invalid identity_detail value: '{config['identity_detail']}'. Must be one of: {', '.join(IDENTITY_LEVELS)}")
 
     # Validate required parameters
     required = ["fasta", "hmm", "iprscan_path", "resource_dir", "output_dir"]
@@ -376,6 +385,7 @@ def main():
     trim = args.trim
     extra_donors = getattr(args, "extra_donors", False)
     python_executable = args.python
+    identity_detail = getattr(args, "identity_detail", "summary")
     debug = getattr(args, "debug", False)
     debug_flag = ["--debug"] if debug else []  # passed to every step, so one switch sets the whole run's logs
     logger, timestamped_log = get_logger(args.log, debug=debug)
@@ -540,6 +550,9 @@ def main():
             f.write("")
         logger.info("EXECUTOR --- RUN_HMMALIGN.PY --- Executed.")
 
+    # Run-level settings (identity level and definition), written only when identity is on
+    write_kra_settings(output_dir, identity_detail)
+
     # transfer_annotations.py
     transfer_annotations_done = os.path.join(output_dir, "transfer_annotations.done")
     if os.path.exists(transfer_annotations_done):
@@ -559,6 +572,7 @@ def main():
                         "-d", subdir,
                         "-o", output_dir,
                         "--eco-codes", *eco_codes,
+                        "--identity-detail", identity_detail,
                         "-l", timestamped_log, *debug_flag
                     ])
         # Extra donors: transfer_annotations.py merges extra_donors.json, always together with the step above

@@ -75,8 +75,9 @@ from typing import Any, Dict, Optional, Generator, Tuple, Callable
 from goatools.base import download_go_basic_obo
 from goatools.obo_parser import GODag
 from goatools.semsim.termwise.wang import SsWang
+import numpy as np
 import pandas as pd
-from utils import get_logger, get_multi_logger
+from utils import get_logger, get_multi_logger, IDENTITY_LEVELS, IDENTITY_DEFINITION
 # from modules.decorators import measure_time_and_memory
 # from memory_profiler import profile
 
@@ -101,6 +102,12 @@ def parse_arguments():
         help="Merge <resource_dir>/<PF>/extra_donors.json into the donor set. "
              "Pair this with the same flag on prepare_fasta_per_domain.py: "
              "without their sequences in the alignment these donors are inert.")
+    parser.add_argument("--identity-detail", choices=IDENTITY_LEVELS, default="summary",
+        help="Donor identity in the reports. summary (default): the representatives of evidence codes, paired "
+             "positions and additional keys become the most identical donor of their group and carry its 'identity'; "
+             "each annotation gets essentials.best_identity, and each domain hit the closest donor of the family "
+             "('donor_identity'). full: also every supporting donor's identity, by tier ('identity'). "
+             "off: no identity at all, outputs as before this option existed. " + IDENTITY_DEFINITION)
     parser.add_argument("--debug", action="store_true", required=False,
                         help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", required=False, default="logs/transfer_annotations.log", type=str, help="Log path")
@@ -259,6 +266,32 @@ def record_provenance(entry: dict, entry_mnemo_name: str, hit: bool) -> None:
     layer["hit" if hit else "miss"] = True
 
 ### New Helper Functions
+@functools.lru_cache(maxsize=4096)
+def _aligned_row_codes(aligned_row: str) -> np.ndarray:
+    """An aligned row as an array of character codes (cached: each target row is compared with every donor)."""
+    return np.frombuffer(aligned_row.encode("ascii"), dtype=np.uint8)
+
+
+def alignment_identity(target_row: str, donor_row: str) -> Optional[float]:
+    """Identity of a donor to a target's domain hit, from their rows in the same hmmalign alignment.
+
+    Of the target's residues in match columns (upper-case letters; insert columns are lower case or '.',
+    deletions '-'), the percentage the donor has identical (the same upper-case letter) in the same column,
+    rounded to 2 decimals. None when the rows differ in length or the target has no match-column residue.
+    The same rule as the validation scorer (Annotation_Utilities_Setup score_set.py), so figures carry over.
+    """
+    if len(target_row) != len(donor_row):
+        return None
+    target = _aligned_row_codes(target_row)
+    donor = _aligned_row_codes(donor_row)
+    target_residues = (target >= 65) & (target <= 90)
+    total = int(target_residues.sum())
+    if total == 0:
+        return None
+    same = int((target_residues & (target == donor)).sum())
+    return round(100.0 * same / total, 2)
+
+
 @functools.lru_cache(maxsize=None)
 def continuous_sequence(aligned_sequence: str) -> str:
     """The residues of an aligned sequence, upper-cased, without gap characters. Cached, since it is asked for
@@ -416,7 +449,8 @@ def find_and_map_annots(
     multi_logger: Callable,
     hmmalign_lines: list,
     annotations: dict,
-    good_eco_codes: list) -> dict:
+    good_eco_codes: list,
+    identity_detail: str = "off") -> dict:
     """
     -> extract_target_info_from_hmmalign() = From the hmmalign alignment lines,
     finds target lines and stores data for them in target_info,
@@ -431,6 +465,8 @@ def find_and_map_annots(
         hmmalign_lines: List of lines from the hmmalign alignment file
         annotations: Loaded annotations JSON object
         good_eco_codes: List of ECO codes to filter annotations
+        identity_detail: "off" (no identity, today's outputs) or "summary"/"full": each donor row's
+            identity to each target hit (alignment_identity) is passed down with its annotations
 
     Returns:
         dict: Transfer dictionary containing annotations for each sequence-domain pair.
@@ -463,6 +499,8 @@ def find_and_map_annots(
                         continue
                     for target_hit_interval, target_info_list in target_per_interval.items():
                         for target_hit_start, target_hit_end, target_hit_sequence in target_info_list:
+                            donor_identity = (alignment_identity(target_hit_sequence, annot_sequence)
+                                              if identity_detail != "off" else None)
                             entry_annotations_copy = copy.deepcopy(entry_annotations)
                             map_and_filter_annot_pos(
                                 logger=logger,
@@ -478,11 +516,96 @@ def find_and_map_annots(
                                 entry_mnemo_name=entry_mnemo_name,
                                 entry_annotations=entry_annotations_copy,
                                 transfer_dict=transfer_dict,
-                                processed_annotations=processed_annotations
+                                processed_annotations=processed_annotations,
+                                donor_identity=donor_identity
                             )
                             if logger.isEnabledFor(logging.DEBUG):
                                 logger.debug(f"TRANSFER_ANNOTS --- FIND_AND_MAP --- Mapped, filtered and possibly added to transfer_dict: target {target_name} and annotated {entry_mnemo_name} at target hit interval {target_hit_interval}")
     return transfer_dict
+
+def closest_donors(logger: logging.Logger, multi_logger: Callable, hmmalign_lines: list, annotations: dict) -> dict:
+    """For every target domain hit in the alignment, the most identical donor among all the family's donors
+    with annotations (seed, plus extra donors when merged), excluding the target's own protein, whether or not
+    it supports any annotation there. A donor aligned more than once counts with its highest identity; ties
+    keep the donor met first.
+
+    Returns {(target_name, "start-end"): {"closest": {identity, rep_primary_accession, rep_mnemo_name, tier}
+    or None, "donors_compared": number of distinct donors compared}}.
+    """
+    target_info = extract_target_info_from_hmmalign(logger, multi_logger, hmmalign_lines)
+    donor_rows = []
+    if annotations and annotations != {"sequence_id": {}}:
+        for line in hmmalign_lines:
+            if line.startswith("#") or line.startswith("//") or "target/" in line or "/" not in line:
+                continue
+            parts = line.split("/")
+            mnemo = parts[0]
+            if mnemo not in annotations:
+                continue
+            fields = parts[1].split()
+            if len(fields) < 2:
+                continue
+            accession = next((annotation.get("entry") for position, position_annotations in annotations[mnemo].items()
+                              if position != "0" and isinstance(position_annotations, list)
+                              for annotation in position_annotations
+                              if isinstance(annotation, dict) and annotation.get("entry")), None)
+            donor_rows.append((mnemo, accession, fields[1]))
+    result = {}
+    for target_name, per_interval in target_info.items():
+        for interval_key, info_list in per_interval.items():
+            best, compared = None, set()
+            for _, _, target_row in info_list:
+                for mnemo, accession, donor_row in donor_rows:
+                    if same_protein(target_name, mnemo, accession):
+                        continue
+                    identity = alignment_identity(target_row, donor_row)
+                    if identity is None:
+                        continue
+                    compared.add(mnemo)
+                    if best is None or identity > best["identity"]:
+                        best = {"identity": identity, "rep_primary_accession": accession,
+                                "rep_mnemo_name": mnemo, "tier": donor_tier(mnemo)}
+            result[(target_name, interval_key)] = {"closest": best, "donors_compared": len(compared)}
+    return result
+
+
+def attach_closest_donors(transfer_dict: dict, pfam_id: str, closest: dict) -> None:
+    """Adds "donor_identity" (closest_donors) to every domain hit of the transfer dictionary; a hit the
+    alignment comparison did not cover gets {"closest": None, "donors_compared": 0}."""
+    body = transfer_dict.get(pfam_id) or transfer_dict.get("DOMAIN") or {}
+    for target_name, target_body in (body.get("sequence_id") or {}).items():
+        for interval_key, interval_dict in (target_body.get("hit_intervals") or {}).items():
+            if isinstance(interval_dict, dict):
+                interval_dict["donor_identity"] = closest.get(
+                    (target_name, interval_key), {"closest": None, "donors_compared": 0})
+
+
+TIER_ORDER = ("seed", "non_seed", "unknown")
+
+
+def finalise_identity(transfer_dict: dict, identity_detail: str) -> None:
+    """Shapes each annotation's donor list for the chosen level: "summary" drops it (essentials.best_identity and
+    the representatives' identities remain); "full" groups it by tier (seed, non_seed, unknown; empty tiers
+    omitted), each tier's donors ordered by identity (highest first), then by name."""
+    if identity_detail == "off":
+        return
+    for domain_body in (transfer_dict.get("domain") or {}).values():
+        for target_body in ((domain_body or {}).get("sequence_id") or {}).values():
+            for interval_dict in ((target_body or {}).get("hit_intervals") or {}).values():
+                positions = ((interval_dict or {}).get("annotations") or {}).get("positions") or {}
+                for entries in positions.values():
+                    for entry in entries.values():
+                        donors = entry.get("identity")
+                        if not isinstance(donors, dict):
+                            continue
+                        if identity_detail == "summary":
+                            del entry["identity"]
+                            continue
+                        grouped = {tier: {} for tier in TIER_ORDER}
+                        for mnemo, identity in sorted(donors.items(), key=lambda item: (-item[1], item[0])):
+                            grouped[donor_tier(mnemo)][mnemo] = identity
+                        entry["identity"] = {tier: by_donor for tier, by_donor in grouped.items() if by_donor}
+
 
 def read_conservations_and_annotations(conservations_filepath: str, annotations_filepath: str) -> tuple[dict, dict]:
     """Reads conservations and annotations JSON files.
@@ -1204,13 +1327,13 @@ def populate_go_data_for_annotations(
                             bp_common_terms = valid_target_go_set_bp.intersection(valid_anno_go_set_bp)
                             mf_common_terms = valid_target_go_set_mf.intersection(valid_anno_go_set_mf)
 
-                            for term in bp_common_terms:
+                            for term in sorted(bp_common_terms):   # sets: sorted for a stable order
                                 if term in godag:
                                     matched_go_info["BP"][term] = godag[term].name
                                 else:
                                     matched_go_info["BP"][term] = "No meaning available - DEBUG PENDING"
 
-                            for term in mf_common_terms:
+                            for term in sorted(mf_common_terms):   # sets: sorted for a stable order
                                 if term in godag:
                                     matched_go_info["MF"][term] = godag[term].name
                                 else:
@@ -1502,7 +1625,8 @@ def map_and_filter_annot_pos(
     processed_annotations: set = None,
     paired_annot_pos_str: str = None,
     caller_target_pos_str: str = None,
-    paired_annotation_dict: Optional[Dict[str, Any]] = None) -> Optional[tuple[bool, dict]]:
+    paired_annotation_dict: Optional[Dict[str, Any]] = None,
+    donor_identity: Optional[float] = None) -> Optional[tuple[bool, dict]]:
     """Routes annotation position mapping between target and source/annotated sequences.
 
     Core routing function in annotation transfer pipeline. Handles two cases:
@@ -1567,7 +1691,8 @@ def map_and_filter_annot_pos(
             transfer_dict=transfer_dict,
             processed_annotations=processed_annotations,
             counter_target_pos=counter_target_pos,
-            counter_annot_pos=counter_annot_pos
+            counter_annot_pos=counter_annot_pos,
+            donor_identity=donor_identity
         )
         return None
     except Exception as e:
@@ -1589,9 +1714,11 @@ def add_to_transfer_dict(
     entry_primary_accession: str,
     paired_position_res_hit: Optional[bool] = None,
     paired_anno_id: Optional[str] = "",
-    paired_anno_total: Optional[dict] = None) -> None:
+    paired_anno_total: Optional[dict] = None,
+    donor_identity: Optional[float] = None) -> None:
     """
     Adds annotation data to transfer dictionary with position tracking.
+    donor_identity: see _add_single_annotation (None = identity off).
 
     Core function for building transfer_dict structure. Handles both single and paired
     annotations, tracking positions, ranges, and relationships. Uses helper functions:
@@ -1669,7 +1796,8 @@ def add_to_transfer_dict(
         anno_total=anno_total,
         entry_mnemo_name=entry_mnemo_name,
         entry_primary_accession=entry_primary_accession,
-        additional_keys=additional_keys
+        additional_keys=additional_keys,
+        donor_identity=donor_identity
     )
 
     # Process paired annotation if provided
@@ -1685,8 +1813,44 @@ def add_to_transfer_dict(
             anno_total=paired_anno_total,
             entry_mnemo_name=entry_mnemo_name,
             entry_primary_accession=entry_primary_accession,
-            additional_keys=paired_additional_keys
+            additional_keys=paired_additional_keys,
+            donor_identity=donor_identity
         )
+
+def _record_donor_identity(entry: dict, entry_mnemo_name: str, donor_identity: float) -> None:
+    """Records a supporting donor's identity on an annotation entry.
+
+    essentials["best_identity"] is the highest identity among the donors counted in the entry (the donors behind
+    essentials.count). entry["identity"] maps each of those donors to its highest identity (a donor aligned more
+    than once is listed once); finalise_identity groups it by tier for the full level and drops it for summary.
+    Both restart with the entry when a hit replaces earlier misses, as essentials.count and evidence do.
+    """
+    essentials = entry["essentials"]
+    if essentials.get("best_identity") is None or donor_identity > essentials["best_identity"]:
+        essentials["best_identity"] = donor_identity
+    donors = entry.setdefault("identity", {})
+    if entry_mnemo_name not in donors or donor_identity > donors[entry_mnemo_name]:
+        donors[entry_mnemo_name] = donor_identity
+
+
+def _new_rep(entry_primary_accession: str, entry_mnemo_name: str, donor_identity: Optional[float]) -> dict:
+    """The representative of a new group (an evidence code, a paired position or an additional-key value), with
+    the identity of the donor row that supplied it when identity is computed."""
+    rep = {"rep_primary_accession": entry_primary_accession, "rep_mnemo_name": entry_mnemo_name, "count": 1}
+    if donor_identity is not None:
+        rep["identity"] = donor_identity
+    return rep
+
+
+def _update_rep(rep: dict, entry_primary_accession: str, entry_mnemo_name: str, donor_identity: Optional[float]) -> None:
+    """Counts one more donor row in a group; with identity computed, the representative becomes this row's donor
+    when it is strictly more identical than the current one (ties keep the one met first, as without identity)."""
+    rep["count"] += 1
+    if donor_identity is not None and donor_identity > rep.get("identity", -1.0):
+        rep["rep_primary_accession"] = entry_primary_accession
+        rep["rep_mnemo_name"] = entry_mnemo_name
+        rep["identity"] = donor_identity
+
 
 def _add_single_annotation(
     hit: bool,
@@ -1697,12 +1861,18 @@ def _add_single_annotation(
     anno_total: dict,
     entry_mnemo_name: str,
     entry_primary_accession: str,
-    additional_keys: dict) -> None:
+    additional_keys: dict,
+    donor_identity: Optional[float] = None) -> None:
     """Processes single annotation entry for add_to_transfer_dict.
 
     Handles position tracking, evidence logging, paired relationships,
     and special annotation types (BINDING, ACT_SITE, etc).
     Called for both main and second pair (if applicable) annotations.
+
+    donor_identity: this donor row's identity to the target's domain hit (alignment_identity), or None when
+    identity is off. When given, essentials.best_identity and the entry's donor list are kept, and every
+    representative (evidence codes, paired positions, additional keys) becomes the most identical donor row of
+    its group instead of the first met, with that row's identity.
     """
     ranges_dict_key = "annotation_ranges"
     # Extract positions in target and annotated numbering - for early pair data
@@ -1779,6 +1949,8 @@ def _add_single_annotation(
             })
 
     record_provenance(positions_dict[anno_id], entry_mnemo_name, hit)
+    if donor_identity is not None:
+        _record_donor_identity(positions_dict[anno_id], entry_mnemo_name, donor_identity)
 
     # Add to indices for the index_type
     if hit or not existing_entry:
@@ -1803,24 +1975,18 @@ def _add_single_annotation(
                 if "evidence" not in positions_dict[anno_id]:
                     positions_dict[anno_id].setdefault("evidence", {})
                 if evidence_value not in positions_dict[anno_id]["evidence"]:
-                    positions_dict[anno_id]["evidence"][evidence_value] = {
-                        "rep_primary_accession": entry_primary_accession,
-                        "rep_mnemo_name": entry_mnemo_name,
-                        "count": 1
-                    }
+                    positions_dict[anno_id]["evidence"][evidence_value] = _new_rep(
+                        entry_primary_accession, entry_mnemo_name, donor_identity)
                 else:
-                    positions_dict[anno_id]["evidence"][evidence_value]["count"] += 1
+                    _update_rep(positions_dict[anno_id]["evidence"][evidence_value],
+                                entry_primary_accession, entry_mnemo_name, donor_identity)
 
         if "paired_target_position" in anno_total:
             if hit or (not hit and not existing_hit):
                 if "paired_position" not in positions_dict[anno_id]:
                     positions_dict[anno_id].setdefault("paired_position", {})
                 if paired_target_position_str not in positions_dict[anno_id]["paired_position"]:
-                    pair_info = {
-                        "rep_primary_accession": entry_primary_accession,
-                        "rep_mnemo_name": entry_mnemo_name,
-                        "count": 1
-                    }
+                    pair_info = _new_rep(entry_primary_accession, entry_mnemo_name, donor_identity)
                     # Possibly add gap or insert status to paired position
                     if anno_total.get("gapped_paired", False):
                         pair_info["gapped_target"] = True
@@ -1830,7 +1996,8 @@ def _add_single_annotation(
                         pair_info["unreachable_target"] = True
                     positions_dict[anno_id]["paired_position"][paired_target_position_str] = pair_info
                 else:
-                    positions_dict[anno_id]["paired_position"][paired_target_position_str]["count"] += 1
+                    _update_rep(positions_dict[anno_id]["paired_position"][paired_target_position_str],
+                                entry_primary_accession, entry_mnemo_name, donor_identity)
 
         # Helps analyze annotations that, in their description,
         # relate positions in annotated sequence uniprot numbering.
@@ -1846,13 +2013,11 @@ def _add_single_annotation(
                     if key not in positions_dict[anno_id]["additional_keys"]:
                         positions_dict[anno_id]["additional_keys"][key] = {}
                     if value not in positions_dict[anno_id]["additional_keys"][key]:
-                        positions_dict[anno_id]["additional_keys"][key][value] = {
-                            "rep_primary_accession": entry_primary_accession,
-                            "rep_mnemo_name": entry_mnemo_name,
-                            "count": 1
-                        }
+                        positions_dict[anno_id]["additional_keys"][key][value] = _new_rep(
+                            entry_primary_accession, entry_mnemo_name, donor_identity)
                     else:
-                        positions_dict[anno_id]["additional_keys"][key][value]["count"] += 1
+                        _update_rep(positions_dict[anno_id]["additional_keys"][key][value],
+                                    entry_primary_accession, entry_mnemo_name, donor_identity)
 
 def update_position_ranges(interval_dict: dict, target_position_str: str, ranges_dict_key: str = "annotation_ranges", range_id: str = "") -> None:
     """Generic function for maintaining continuous position ranges.
@@ -2049,7 +2214,8 @@ def process_annotation(
     index: int,
     target_residue: str,
     processed_annotations: set,
-    annotation_key: tuple
+    annotation_key: tuple,
+    donor_identity: Optional[float] = None
 ) -> None:
     """
     Directs annotations to preview if we should add them to transfer_dict by calling make_anno_total_dict()
@@ -2172,6 +2338,7 @@ def process_annotation(
                     paired_position_res_hit=paired_position_res_hit,
                     paired_anno_id=paired_anno_id,
                     paired_anno_total=paired_anno_total,
+                    donor_identity=donor_identity,
                 )
                 processed_annotations.add(annotation_key)
                 if anno_total["gapped_paired"]:
@@ -2246,7 +2413,8 @@ def process_annotation(
                 anno_id=anno_id,
                 anno_total=anno_total,
                 entry_mnemo_name=entry_mnemo_name,
-                entry_primary_accession=entry_primary_accession
+                entry_primary_accession=entry_primary_accession,
+                donor_identity=donor_identity
             )
             processed_annotations.add(annotation_key)
             if logger.isEnabledFor(logging.DEBUG):
@@ -2433,7 +2601,8 @@ def validate_annotations(
     transfer_dict: dict,
     processed_annotations: set,
     counter_target_pos: None,
-    counter_annot_pos: None) -> None:
+    counter_annot_pos: None,
+    donor_identity: Optional[float] = None) -> None:
     """
     Iterate on both annotated and target sequences to find columns where the annotated sequence has annotations. See if the residue at target sequence is the same as the one on the annotated sequence, storing the result in a boolean "res_hit".
     Regardless of hit, send to process_annotation, granted that processed_annotations does not contain the annotation key (entry_mnemo_name, target_name, counter_annot_pos_str, counter_target_pos_str and anno_type), avoiding reprocessing.
@@ -2575,7 +2744,8 @@ def validate_annotations(
                         index=index,
                         target_residue=target_residue,
                         processed_annotations=processed_annotations,
-                        annotation_key=match_annotation_key
+                        annotation_key=match_annotation_key,
+                        donor_identity=donor_identity
                     )
                 except Exception as e:
                     multi_logger("error", "TRANSFER_ANNOTS --- VAL_ANNOTS --- Downstream error in process_annotation: %s", e)
@@ -2622,6 +2792,7 @@ def main():
     resource_dir = args.resource_dir
     output_dir = args.output_dir
     good_eco_codes = args.eco_codes
+    identity_detail = getattr(args, "identity_detail", "summary")
     pfam_interpro_map_filepath = os.path.join(resource_dir, "mappings/interpro_pfam_accession_mapping.tsv")
     main_logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
     domain_logger, _ = get_logger(args.log, scope="domain", identifier=args.domain_accession, debug=getattr(args, "debug", False))
@@ -2728,7 +2899,8 @@ def main():
         else:
             # ANNOTATIONS + CONSERVATIONS PATH
             domain_logger.debug("TRANSFER_ANNOTS --- MAIN --- Anno. + Cons. mode - Good ECO Codes to Filter by %s", good_eco_codes)
-            transfer_dict = find_and_map_annots(domain_logger, multi_logger, hmmalign_lines, annotations, good_eco_codes)
+            transfer_dict = find_and_map_annots(domain_logger, multi_logger, hmmalign_lines, annotations, good_eco_codes,
+                                                identity_detail=identity_detail)
         if annotations_mode:
             # The annotations mode only keeps the intervals some donor annotation reaches, while the
             # conservations-only mode keeps every interval in the alignment. Union of both, so that every
@@ -2753,6 +2925,10 @@ def main():
                     "(the others keep their conservations)", pfam_id, n_base, reused)
                 transfer_dict = base_dict
 
+        if transfer_dict and identity_detail != "off":
+            attach_closest_donors(transfer_dict, pfam_id,
+                                  closest_donors(domain_logger, multi_logger, hmmalign_lines, annotations))
+
         if not transfer_dict:
             domain_logger.info("TRANSFER_ANNOTS --- MAIN --- Transfer Dict was EMPTY")
         else:
@@ -2769,6 +2945,7 @@ def main():
         annotations_filepath, output_dir, resource_dir, pfam_interpro_map_filepath,
         merged_annotations=annotations if extras_merged else None
         )
+    finalise_identity(improved_transfer_dict, identity_detail)
     write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir)
 
     # One line per family in the default (INFO) log: what the transfer did, without the per-annotation trace

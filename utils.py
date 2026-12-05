@@ -22,6 +22,7 @@ This script contains all utility functions used by KRA.coce
 
 """
 
+import json
 import logging
 import os
 import pyhmmer.easel
@@ -31,7 +32,7 @@ from typing import Iterator
 from datetime import datetime
 from Bio import SeqIO
 from collections import defaultdict
-from typing import List, Callable, Literal, Any
+from typing import List, Callable, Literal, Any, Optional
 
 Scope = Literal["main", "domain", "sequence", "seq_batch"]
 
@@ -226,3 +227,29 @@ def convert_defaultdict_to_dict(obj):
     elif isinstance(obj, list):
         return [convert_defaultdict_to_dict(item) for item in obj]
     return obj
+
+
+# Donor identity (transfer_annotations.py): levels of detail and the definition written with the outputs
+IDENTITY_LEVELS = ("off", "summary", "full")
+IDENTITY_DEFINITION = (
+    "Percentage of the target's residues in the match columns of the domain hit (upper-case letters in the "
+    "hmmalign alignment) that the donor has identical in the same column. Domain-level, not full-length; "
+    "dividing by the target's residues keeps a short donor fragment from scoring high. Rounded to 2 decimals.")
+
+
+def kra_settings(identity_detail: str) -> dict:
+    """Run-level settings written to <output>/pipeline_info/kra_settings.json (not written when identity is off,
+    so such a run's outputs are those of KRA before the option existed). main.nf writes the same content."""
+    return {"identity_detail": identity_detail, "identity_definition": IDENTITY_DEFINITION}
+
+
+def write_kra_settings(output_dir: str, identity_detail: str) -> Optional[str]:
+    """Writes kra_settings.json under output_dir/pipeline_info unless identity_detail is "off"; returns its path."""
+    if identity_detail == "off":
+        return None
+    path = os.path.join(output_dir, "pipeline_info", "kra_settings.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(kra_settings(identity_detail), f, indent=4)
+    return path
+

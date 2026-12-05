@@ -25,6 +25,7 @@ process TRANSFER_ANNOTATIONS {
     def domain_accession = domain_dir.baseName
     def eco_codes = params.eco_codes ? "--eco-codes ${params.eco_codes}" : ''
     def extra_donors_flag = params.extra_donors ? '--extra-donors' : ''
+    def identity_detail = "--identity-detail ${params.identity_detail}"
     """
     mkdir -p logs
 
@@ -48,6 +49,7 @@ process TRANSFER_ANNOTATIONS {
         --output-dir . \\
         ${eco_codes} \\
         ${extra_donors_flag} \\
+        ${identity_detail} \\
         --log logs/transfer_${domain_accession}.log \\
         ${args}
 
