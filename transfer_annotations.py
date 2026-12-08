@@ -77,7 +77,7 @@ from goatools.obo_parser import GODag
 from goatools.semsim.termwise.wang import SsWang
 import numpy as np
 import pandas as pd
-from utils import get_logger, get_multi_logger, IDENTITY_LEVELS, IDENTITY_DEFINITION
+from utils import get_logger, get_multi_logger, IDENTITY_LEVELS, IDENTITY_DEFINITION, validate_min_donor_identity
 # from modules.decorators import measure_time_and_memory
 # from memory_profiler import profile
 
@@ -108,11 +108,19 @@ def parse_arguments():
              "each annotation gets essentials.best_identity, and each domain hit the closest donor of the family "
              "('donor_identity'). full: also every supporting donor's identity, by tier ('identity'). "
              "off: no identity at all, outputs as before this option existed. " + IDENTITY_DEFINITION)
+    parser.add_argument("--min-donor-identity", type=str, default="0",
+        help="Minimum percentage identity (0-100, default 0 = off) required for an aligned donor row to "
+             "transfer annotations to a target domain hit. " + IDENTITY_DEFINITION)
     parser.add_argument("--debug", action="store_true", required=False,
                         help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", required=False, default="logs/transfer_annotations.log", type=str, help="Log path")
 
     args = parser.parse_args()
+
+    try:
+        args.min_donor_identity = validate_min_donor_identity(args.min_donor_identity)
+    except ValueError as exc:
+        parser.error(f"Invalid --min-donor-identity value '{args.min_donor_identity}': {exc}")
 
     # Clean eco codes - remove any quotes, brackets and commas
     if args.eco_codes:
@@ -450,7 +458,8 @@ def find_and_map_annots(
     hmmalign_lines: list,
     annotations: dict,
     good_eco_codes: list,
-    identity_detail: str = "off") -> dict:
+    identity_detail: str = "off",
+    min_donor_identity: float = 0.0) -> dict:
     """
     -> extract_target_info_from_hmmalign() = From the hmmalign alignment lines,
     finds target lines and stores data for them in target_info,
@@ -467,10 +476,13 @@ def find_and_map_annots(
         good_eco_codes: List of ECO codes to filter annotations
         identity_detail: "off" (no identity, today's outputs) or "summary"/"full": each donor row's
             identity to each target hit (alignment_identity) is passed down with its annotations
+        min_donor_identity: Minimum percentage identity (0-100, 0 = off) required for an aligned donor
+            row to transfer annotations to a target domain hit.
 
     Returns:
         dict: Transfer dictionary containing annotations for each sequence-domain pair.
     """
+    min_donor_identity = validate_min_donor_identity(min_donor_identity)
     transfer_dict = {}
     processed_annotations = set()
 
@@ -499,8 +511,12 @@ def find_and_map_annots(
                         continue
                     for target_hit_interval, target_info_list in target_per_interval.items():
                         for target_hit_start, target_hit_end, target_hit_sequence in target_info_list:
-                            donor_identity = (alignment_identity(target_hit_sequence, annot_sequence)
-                                              if identity_detail != "off" else None)
+                            computed_identity = (alignment_identity(target_hit_sequence, annot_sequence)
+                                                 if (identity_detail != "off" or min_donor_identity > 0.0) else None)
+                            if min_donor_identity > 0.0 and (
+                                    computed_identity is None or computed_identity < min_donor_identity):
+                                continue
+                            donor_identity = computed_identity if identity_detail != "off" else None
                             entry_annotations_copy = copy.deepcopy(entry_annotations)
                             map_and_filter_annot_pos(
                                 logger=logger,
@@ -2793,11 +2809,14 @@ def main():
     output_dir = args.output_dir
     good_eco_codes = args.eco_codes
     identity_detail = getattr(args, "identity_detail", "summary")
+    min_donor_identity = validate_min_donor_identity(getattr(args, "min_donor_identity", 0.0))
     pfam_interpro_map_filepath = os.path.join(resource_dir, "mappings/interpro_pfam_accession_mapping.tsv")
     main_logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
     domain_logger, _ = get_logger(args.log, scope="domain", identifier=args.domain_accession, debug=getattr(args, "debug", False))
     multi_logger = get_multi_logger([main_logger, domain_logger])
     domain_logger.info("TRANSFER_ANNOTS --- MAIN --- Running transfer_annotations.py for %s", dom_align)
+    if min_donor_identity > 0.0:
+        domain_logger.info("TRANSFER_ANNOTS --- MAIN --- min_donor_identity = %s", min_donor_identity)
 
     pfam_id = get_pfam_id_from_hmmalign_result(dom_align)
 
@@ -2900,7 +2919,8 @@ def main():
             # ANNOTATIONS + CONSERVATIONS PATH
             domain_logger.debug("TRANSFER_ANNOTS --- MAIN --- Anno. + Cons. mode - Good ECO Codes to Filter by %s", good_eco_codes)
             transfer_dict = find_and_map_annots(domain_logger, multi_logger, hmmalign_lines, annotations, good_eco_codes,
-                                                identity_detail=identity_detail)
+                                                identity_detail=identity_detail,
+                                                min_donor_identity=min_donor_identity)
         if annotations_mode:
             # The annotations mode only keeps the intervals some donor annotation reaches, while the
             # conservations-only mode keeps every interval in the alignment. Union of both, so that every

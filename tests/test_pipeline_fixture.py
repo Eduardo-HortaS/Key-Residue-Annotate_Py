@@ -79,7 +79,7 @@ eco_codes =
 
 
 def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
-                            identity_detail: str = None) -> str:
+                            identity_detail: str = None, min_donor_identity=None) -> str:
     """Runs executor.py on the fixture inside run_dir and returns its output directory.
     identity_detail: off|summary|full, or None for the default (summary)."""
     output_dir = os.path.join(run_dir, "out")
@@ -105,6 +105,8 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
             f.write("debug = true\n")
         if identity_detail:
             f.write(f"identity_detail = {identity_detail}\n")
+        if min_donor_identity is not None:
+            f.write(f"min_donor_identity = {min_donor_identity}\n")
 
     result = subprocess.run([sys.executable, "executor.py", "-c", config_path], cwd=REPO_DIR,
                             env=RUN_ENV, capture_output=True, text=True, check=False)
@@ -113,7 +115,7 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
 
 
 def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
-                            identity_detail: str = None) -> str:
+                            identity_detail: str = None, min_donor_identity=None) -> str:
     """Runs main.nf on the fixture inside run_dir and returns its --outdir.
     identity_detail: off|summary|full, or None for the default (summary)."""
     output_dir = os.path.join(run_dir, "results")
@@ -132,6 +134,8 @@ def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
         command.append("--debug")
     if identity_detail:
         command += ["--identity_detail", identity_detail]
+    if min_donor_identity is not None:
+        command += ["--min_donor_identity", str(min_donor_identity)]
     result = subprocess.run(command, cwd=run_dir, env=RUN_ENV, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
     return output_dir

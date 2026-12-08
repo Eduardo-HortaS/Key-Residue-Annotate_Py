@@ -181,6 +181,14 @@
                     "enum": ["off", "summary", "full"],
                     "description": "Donor identity in the reports. summary: per annotation the most identical supporting donor, per domain hit the closest donor; full: also every supporting donor; off: outputs as before this option existed.",
                     "fa_icon": "fas fa-percent"
+                },
+                "min_donor_identity": {
+                    "type": "number",
+                    "default": 0,
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "Minimum percentage identity (0-100, default 0 = off) required for an aligned donor row to transfer annotations to a target domain hit.",
+                    "fa_icon": "fas fa-filter"
                 }
             }
         },

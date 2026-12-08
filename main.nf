@@ -184,15 +184,32 @@ workflow {
         error "--identity_detail must be off, summary or full (got '${params.identity_detail}')"
     }
 
+    def min_donor_identity
+    if (params.min_donor_identity instanceof Boolean || params.min_donor_identity == null) {
+        error "--min_donor_identity must be a number between 0 and 100 (got '${params.min_donor_identity}')"
+    }
+    try {
+        min_donor_identity = Double.parseDouble(params.min_donor_identity.toString())
+    } catch (Exception e) {
+        error "--min_donor_identity must be a number between 0 and 100 (got '${params.min_donor_identity}')"
+    }
+    if (Double.isNaN(min_donor_identity) || Double.isInfinite(min_donor_identity) || min_donor_identity < 0.0d || min_donor_identity > 100.0d) {
+        error "--min_donor_identity must be a number between 0 and 100 (got '${params.min_donor_identity}')"
+    }
+    if (min_donor_identity == 0.0d) {
+        min_donor_identity = 0.0d
+    }
+
     //
-    // RUN-LEVEL SETTINGS: identity level and definition, as executor.py writes them (utils.kra_settings);
-    // not written when identity is off, so such a run's outputs are those of KRA before the option existed
+    // RUN-LEVEL SETTINGS: identity level, minimum threshold and definition, as executor.py writes them (utils.kra_settings);
+    // omitted only when identity_detail is off and min_donor_identity is 0, so such a run matches pre-option outputs
     //
-    if (params.identity_detail != 'off') {
+    if (params.identity_detail != 'off' || min_donor_identity > 0.0d) {
         def settings_file = file("${params.outdir}/pipeline_info/kra_settings.json")
         settings_file.parent.mkdirs()
         settings_file.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
             identity_detail    : params.identity_detail,
+            min_donor_identity : min_donor_identity,
             identity_definition: "Percentage of the target's residues in the match columns of the domain hit (upper-case letters in the hmmalign alignment) that the donor has identical in the same column. Domain-level, not full-length; dividing by the target's residues keeps a short donor fragment from scoring high. Rounded to 2 decimals."
         ]))
     }

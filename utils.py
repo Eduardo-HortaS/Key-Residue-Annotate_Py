@@ -24,6 +24,7 @@ This script contains all utility functions used by KRA.coce
 
 import json
 import logging
+import math
 import os
 import pyhmmer.easel
 from Bio.Seq import Seq
@@ -237,19 +238,39 @@ IDENTITY_DEFINITION = (
     "dividing by the target's residues keeps a short donor fragment from scoring high. Rounded to 2 decimals.")
 
 
-def kra_settings(identity_detail: str) -> dict:
-    """Run-level settings written to <output>/pipeline_info/kra_settings.json (not written when identity is off,
-    so such a run's outputs are those of KRA before the option existed). main.nf writes the same content."""
-    return {"identity_detail": identity_detail, "identity_definition": IDENTITY_DEFINITION}
+def validate_min_donor_identity(value) -> float:
+    """Validates and normalises min_donor_identity (a finite number in [0, 100], 0 = off)."""
+    if isinstance(value, bool) or value is None:
+        raise ValueError("min_donor_identity must be a number between 0 and 100")
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("min_donor_identity must be a number between 0 and 100") from exc
+    if not math.isfinite(num) or num < 0.0 or num > 100.0:
+        raise ValueError("min_donor_identity must be between 0 and 100")
+    return 0.0 if num == 0.0 else num
 
 
-def write_kra_settings(output_dir: str, identity_detail: str) -> Optional[str]:
-    """Writes kra_settings.json under output_dir/pipeline_info unless identity_detail is "off"; returns its path."""
-    if identity_detail == "off":
+def kra_settings(identity_detail: str, min_donor_identity: float = 0.0) -> dict:
+    """Run-level settings written to <output>/pipeline_info/kra_settings.json (omitted only when
+    identity_detail is "off" and min_donor_identity is 0, so such a run matches pre-option outputs).
+    main.nf writes the same content."""
+    return {
+        "identity_detail": identity_detail,
+        "min_donor_identity": validate_min_donor_identity(min_donor_identity),
+        "identity_definition": IDENTITY_DEFINITION,
+    }
+
+
+def write_kra_settings(output_dir: str, identity_detail: str, min_donor_identity: float = 0.0) -> Optional[str]:
+    """Writes kra_settings.json under output_dir/pipeline_info unless identity_detail is "off" and
+    min_donor_identity is 0; returns its path."""
+    min_id = validate_min_donor_identity(min_donor_identity)
+    if identity_detail == "off" and min_id == 0.0:
         return None
     path = os.path.join(output_dir, "pipeline_info", "kra_settings.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(kra_settings(identity_detail), f, indent=4)
+        json.dump(kra_settings(identity_detail, min_id), f, indent=4)
     return path
 
