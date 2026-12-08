@@ -89,7 +89,9 @@ The level of detail is set with `identity_detail` in the INI file (`--identity-d
 - `full`: as summary, plus `identity`, every supporting donor's identity grouped by tier (`seed`, `non_seed`, as in `provenance`; `unknown` if the seed alignment could not be read), most identical first. These are the distinct donors behind `essentials.count`; `count` can be larger when a donor's domain occurs more than once in it, and such a donor is listed with its highest identity, while each representative carries the identity of the copy that supplied that evidence code.
 - `off`: no identity is computed and no field is added; representatives are the first donor met, as before this option existed.
 
-Each domain hit also gets `donor_identity` (summary and full): `closest`, the most identical donor with annotations in the family (seed, plus extra donors when used), whether or not it supports any annotation on this hit, and `donors_compared`, how many such donors were compared; the target's own protein is never counted. In PF*_ranges.json, `essentials.best_identity` is kept per position, like `count`. The level and the identity definition are written to `pipeline_info/kra_settings.json` in the output folder.
+Each domain hit also gets `donor_identity` (summary and full): `closest`, the most identical donor with annotations in the family (seed, plus extra donors when used), whether or not it supports any annotation on this hit, and `donors_compared`, how many such donors were compared; the target's own protein is never counted. In PF*_ranges.json, `essentials.best_identity` is kept per position, like `count`. The level, minimum donor identity and identity definition are written to `pipeline_info/kra_settings.json` in the output folder.
+
+An optional minimum donor identity threshold (`min_donor_identity` in the INI file, `--min-donor-identity` for executor.py, `--min_donor_identity` for Nextflow; 0–100, default `0` = off) skips aligned donor rows below that percentage identity before transfer so they transfer no annotations to that domain hit.
 
 ## Overview
 
@@ -121,7 +123,7 @@ Currently, the output files include:
 
 PF*_report.json: transferred annotations and metadata per domain for a sequence, containing only data for subsequences that were hits for that domain. Each annotation records its supporting donors and their provenance (seed or extra donors). With `identity_detail` summary or full, it also records how identical they are to the target (see Donor identity).
 
-pipeline_info/kra_settings.json: the identity level and definition used for the run (not written when `identity_detail` is off).
+pipeline_info/kra_settings.json: the identity level, minimum donor identity and definition used for the run (omitted only when `identity_detail` is off and `min_donor_identity` is 0).
 
 aggregated_report.json: groups the same data as the files above, but for the whole sequence and all hits across domains.
 

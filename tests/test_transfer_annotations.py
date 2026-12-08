@@ -3551,6 +3551,7 @@ def test_parse_arguments_required():
         eco_codes=[],
         extra_donors=False,
         identity_detail="summary",
+        min_donor_identity=0.0,
         debug=False,
         log="logs/transfer_annotations.log"
     )

@@ -35,17 +35,20 @@ NEW_KEYS = ("identity", "donor_identity", "best_identity")
 
 @pytest.fixture(scope="module")
 def runs(tmp_path_factory):
-    """run(path, arm, level) -> output folder, each run made once per module"""
+    """run(path, arm, level, min_donor_identity=None) -> output folder, each run made once per module"""
     cache = {}
 
-    def run(path, arm, level):
-        if (path, arm, level) not in cache:
+    def run(path, arm, level, min_donor_identity=None):
+        key = (path, arm, level, min_donor_identity)
+        if key not in cache:
             if not HMMER_AVAILABLE or (path == "nextflow" and not NEXTFLOW_AVAILABLE):
                 pytest.skip("HMMER or Nextflow not found")
-            folder = str(tmp_path_factory.mktemp(f"{path}_{arm}_{level}"))
+            suffix = "" if min_donor_identity is None else f"_min{min_donor_identity}"
+            folder = str(tmp_path_factory.mktemp(f"{path}_{arm}_{level}{suffix}"))
             runner = run_executor_on_fixture if path == "executor" else run_nextflow_on_fixture
-            cache[(path, arm, level)] = runner(folder, extra_donors=ARMS[arm], identity_detail=level)
-        return cache[(path, arm, level)]
+            cache[key] = runner(
+                folder, extra_donors=ARMS[arm], identity_detail=level, min_donor_identity=min_donor_identity)
+        return cache[key]
     return run
 
 
@@ -349,3 +352,146 @@ def test_nextflow_rejects_unknown_level(tmp_path):
         pytest.skip("HMMER or Nextflow not found")
     with pytest.raises(AssertionError, match="--identity_detail must be off, summary or full"):
         run_nextflow_on_fixture(str(tmp_path), identity_detail="partial")
+
+
+# ---------------------------------------------------------------- minimum donor identity (--min_donor_identity)
+
+def _has_any_identity_key(node):
+    if isinstance(node, dict):
+        if any(k in NEW_KEYS for k in node):
+            return True
+        return any(_has_any_identity_key(v) for v in node.values())
+    if isinstance(node, list):
+        return any(_has_any_identity_key(v) for v in node)
+    return False
+
+
+def _intervals_by_report(outputs):
+    intervals = {}
+    for rel, data in outputs.items():
+        if not rel.endswith("_report.json") or rel.endswith("aggregated_report.json"):
+            continue
+        for family, body in data["domain"].items():
+            for interval_key, interval in (body.get("hit_intervals") or {}).items():
+                intervals[(rel, family, interval_key)] = interval
+    return intervals
+
+
+@pytest.mark.parametrize("path", ["executor", "nextflow"])
+@pytest.mark.parametrize("arm", ["off", "on"])
+@pytest.mark.parametrize("level", ["off", "summary"])
+def test_min_donor_identity_zero_equals_no_option(runs, path, arm, level):
+    baseline = report_outputs(runs(path, arm, level))
+    with_zero = report_outputs(runs(path, arm, level, 0))
+    assert set(with_zero) == set(baseline)
+    for rel in baseline:
+        assert json.dumps(with_zero[rel]) == json.dumps(baseline[rel]), rel
+    settings_path = os.path.join(runs(path, arm, level, 0), "pipeline_info", "kra_settings.json")
+    if level == "off":
+        assert not os.path.exists(settings_path)
+    else:
+        assert json.load(open(settings_path, encoding="utf-8")) == kra_settings(level, 0)
+
+
+@pytest.mark.parametrize("path", ["executor", "nextflow"])
+def test_min_donor_identity_100_keeps_only_identical_and_preserves_intervals(runs, path):
+    base_dir = runs(path, "on", "full")
+    high_dir = runs(path, "on", "full", 100)
+    base_intervals = _intervals_by_report(report_outputs(base_dir))
+    high_intervals = _intervals_by_report(report_outputs(high_dir))
+    assert set(high_intervals) == set(base_intervals)
+    for key, base_iv in base_intervals.items():
+        high_iv = high_intervals[key]
+        assert high_iv["donor_identity"] == base_iv["donor_identity"], key
+        assert high_iv["conservations"] == base_iv["conservations"], key
+    for entry, _ in report_entries(report_outputs(high_dir)).values():
+        assert entry["essentials"]["best_identity"] == 100.0
+        for by_donor in entry["identity"].values():
+            assert all(identity == 100.0 for identity in by_donor.values())
+    if path == "nextflow":
+        comparison = compare_outputs(runs("executor", "on", "full", 100), high_dir)
+        assert comparison["different"] == []
+        assert comparison["only_nextflow"] == []
+        assert {os.path.basename(rel) for _, rel in comparison["only_executor"]} <= executor_only_files
+
+
+@pytest.mark.parametrize("path", ["executor", "nextflow"])
+def test_min_donor_identity_intermediate_threshold(runs, path):
+    threshold = 50
+    base_dir = runs(path, "on", "full")
+    filt_dir = runs(path, "on", "full", threshold)
+    base_outputs = report_outputs(base_dir)
+    filt_outputs = report_outputs(filt_dir)
+
+    base_intervals = _intervals_by_report(base_outputs)
+    filt_intervals = _intervals_by_report(filt_outputs)
+    assert set(filt_intervals) == set(base_intervals) and len(filt_intervals) > 0
+    for key, base_iv in base_intervals.items():
+        assert filt_intervals[key]["donor_identity"] == base_iv["donor_identity"], key
+        assert filt_intervals[key]["conservations"] == base_iv["conservations"], key
+
+    base_entries = report_entries(base_outputs)
+    filt_entries = report_entries(filt_outputs)
+    assert set(filt_entries) <= set(base_entries)
+
+    surviving_donors = 0
+    filtered_positions = len(base_entries) - len(filt_entries)
+    for entry, _ in filt_entries.values():
+        assert entry["essentials"]["best_identity"] >= threshold
+        for by_donor in entry["identity"].values():
+            for identity in by_donor.values():
+                assert identity >= threshold
+                surviving_donors += 1
+        for rep in rep_groups(entry):
+            assert rep["identity"] >= threshold
+    assert surviving_donors > 0
+    assert filtered_positions > 0 or any(
+        filt_entries[k][0]["essentials"]["count"] < base_entries[k][0]["essentials"]["count"]
+        for k in filt_entries
+    )
+    assert json.load(open(os.path.join(filt_dir, "pipeline_info", "kra_settings.json"), encoding="utf-8")) == kra_settings("full", threshold)
+    if path == "nextflow":
+        comparison = compare_outputs(runs("executor", "on", "full", threshold), filt_dir)
+        assert comparison["different"] == []
+        assert comparison["only_nextflow"] == []
+        assert {os.path.basename(rel) for _, rel in comparison["only_executor"]} <= executor_only_files
+
+
+@pytest.mark.parametrize("path", ["executor", "nextflow"])
+def test_min_donor_identity_with_identity_detail_off_on_fixture(runs, path):
+    """Q1=A: off + X>0 filters donors, omits report identity fields, and writes kra_settings.json"""
+    threshold = 50
+    off_dir = runs(path, "on", "off", threshold)
+    summary_dir = runs(path, "on", "summary", threshold)
+    off_outputs = report_outputs(off_dir)
+    summary_outputs = report_outputs(summary_dir)
+
+    assert set(off_outputs) == set(summary_outputs)
+    for rel in off_outputs:
+        assert not _has_any_identity_key(off_outputs[rel]), rel
+        assert (json.dumps(without_identity(off_outputs[rel], drop_reps=True))
+                == json.dumps(without_identity(summary_outputs[rel], drop_reps=True))), rel
+    assert json.load(open(os.path.join(off_dir, "pipeline_info", "kra_settings.json"), encoding="utf-8")) == kra_settings("off", threshold)
+    if path == "nextflow":
+        comparison = compare_outputs(runs("executor", "on", "off", threshold), off_dir)
+        assert comparison["different"] == []
+        assert comparison["only_nextflow"] == []
+        assert {os.path.basename(rel) for _, rel in comparison["only_executor"]} <= executor_only_files
+
+
+@pytest.mark.parametrize("bad_value", ["-1", "101", "abc"])
+def test_executor_rejects_bad_min_donor_identity(tmp_path, bad_value):
+    if not HMMER_AVAILABLE:
+        pytest.skip("HMMER not found")
+    with pytest.raises(AssertionError, match="Invalid min_donor_identity value"):
+        run_executor_on_fixture(str(tmp_path), min_donor_identity=bad_value)
+    assert not os.path.exists(os.path.join(str(tmp_path), "out", "pipeline_info", "kra_settings.json"))
+
+
+@pytest.mark.parametrize("bad_value", ["-1", "101", "abc"])
+def test_nextflow_rejects_bad_min_donor_identity(tmp_path, bad_value):
+    if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
+        pytest.skip("HMMER or Nextflow not found")
+    with pytest.raises(AssertionError, match="--min_donor_identity must be a number between 0 and 100"):
+        run_nextflow_on_fixture(str(tmp_path), min_donor_identity=bad_value)
+    assert not os.path.exists(os.path.join(str(tmp_path), "results", "pipeline_info", "kra_settings.json"))

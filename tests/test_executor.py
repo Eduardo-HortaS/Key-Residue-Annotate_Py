@@ -61,3 +61,14 @@ def test_load_config_debug(tmp_path):
     assert load_config(str(config))["debug"] is False
     config.write_text("[Parameters]\nthreads = 2\ndebug = true\n", encoding="utf-8")
     assert load_config(str(config))["debug"] is True
+
+
+def test_load_config_min_donor_identity(tmp_path):
+    """Test that [Parameters] min_donor_identity defaults to 0.0 and parses numeric thresholds"""
+    config = tmp_path / "config.ini"
+    config.write_text("[Parameters]\nthreads = 2\n", encoding="utf-8")
+    assert load_config(str(config))["min_donor_identity"] == 0.0
+    config.write_text("[Parameters]\nthreads = 2\nmin_donor_identity = 40\n", encoding="utf-8")
+    assert load_config(str(config))["min_donor_identity"] == 40.0
+    config.write_text("[Parameters]\nthreads = 2\nmin_donor_identity = 35.5\n", encoding="utf-8")
+    assert load_config(str(config))["min_donor_identity"] == 35.5

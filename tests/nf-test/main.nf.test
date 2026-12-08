@@ -219,4 +219,33 @@ nextflow_workflow {
 
     }
 
+    test("Should handle min_donor_identity parameter") {
+
+        options "-stub"
+
+        when {
+            params {
+                outdir = "$outputDir"
+                skip_iprscan = true
+                min_donor_identity = 40
+            }
+            workflow {
+                """
+                ch_fasta     = Channel.fromPath("${projectDir}/assets/test_data/test_sequences.fasta")
+                ch_hmm       = Channel.fromPath("${projectDir}/assets/test_data/test.hmm")
+                ch_resources = Channel.fromPath("${projectDir}/assets/test_data/resources")
+
+                input[0] = ch_fasta
+                input[1] = ch_hmm
+                input[2] = ch_resources
+                """
+            }
+        }
+
+        then {
+            assert workflow.success
+        }
+
+    }
+
 }

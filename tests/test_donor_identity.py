@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import transfer_annotations as ta
 from make_view_jsons import merge_nested_data
-from utils import IDENTITY_LEVELS, IDENTITY_DEFINITION, kra_settings, write_kra_settings
+from utils import IDENTITY_LEVELS, IDENTITY_DEFINITION, kra_settings, validate_min_donor_identity, write_kra_settings
 
 
 def scorer_identity(target_row: str, donor_row: str):
@@ -367,12 +367,197 @@ def test_view_without_identity_unchanged():
 
 def test_settings_levels_and_file(tmp_path):
     assert IDENTITY_LEVELS == ("off", "summary", "full")
-    assert write_kra_settings(str(tmp_path), "off") is None
+    assert write_kra_settings(str(tmp_path), "off", 0) is None
     assert not (tmp_path / "pipeline_info").exists()
-    path = write_kra_settings(str(tmp_path), "full")
     import json
-    assert json.load(open(path)) == {"identity_detail": "full", "identity_definition": IDENTITY_DEFINITION}
-    assert kra_settings("summary")["identity_definition"] == IDENTITY_DEFINITION
+    off_filtered = write_kra_settings(str(tmp_path / "off_filtered"), "off", 30)
+    assert json.load(open(off_filtered)) == {
+        "identity_detail": "off", "min_donor_identity": 30.0, "identity_definition": IDENTITY_DEFINITION}
+    path = write_kra_settings(str(tmp_path), "full")
+    assert json.load(open(path)) == {
+        "identity_detail": "full", "min_donor_identity": 0.0, "identity_definition": IDENTITY_DEFINITION}
+    assert kra_settings("summary", 40) == {
+        "identity_detail": "summary", "min_donor_identity": 40.0, "identity_definition": IDENTITY_DEFINITION}
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (0, 0.0), (0.0, 0.0), (-0.0, 0.0), (30, 30.0), (35.5, 35.5), (100, 100.0), ("40", 40.0), ("35.5", 35.5),
+])
+def test_validate_min_donor_identity_valid(raw, expected):
+    val = validate_min_donor_identity(raw)
+    assert val == expected and isinstance(val, float)
+    if expected == 0.0:
+        assert not str(val).startswith("-")
+
+
+@pytest.mark.parametrize("raw", [
+    -0.01, -1, 100.01, 101, "abc", "", True, False, None, float("nan"), float("inf"), float("-inf"),
+])
+def test_validate_min_donor_identity_invalid(raw):
+    with pytest.raises(ValueError):
+        validate_min_donor_identity(raw)
+
+
+# ---------------------------------------------------------------- minimum donor identity filter
+
+FILTER_ALIGNMENT = [
+    "# STOCKHOLM 1.0",
+    "D100_X/1-10                       ACDEFGHIKL",
+    "D80_X/1-10                        ACDEFGHIQQ",
+    "D60_X/1-10                        ACDEFGQQQQ",
+    "D50_X/1-10                        ACDEFQQQQQ",
+    "D40_X/1-10                        ACDEQQQQQQ",
+    "D30_X/1-10                        ACQQQQHQQQ",
+    "REP_X/1-10                        ACDEFGHIQQ",
+    "REP_X/30-39                       ACWWWWWWWW",
+    "sp|Q00001|TGT_HUMANtarget//10-19  ACDEFGHIKL",
+    "//",
+]
+
+
+def _annot(entry, residue, evidence="ECO:0000269|PubMed:1", anno_type="BINDING", description="Site", **extra):
+    d = {"type": anno_type, "description": description, "evidence": evidence, "entry": entry, "aminoacid": residue}
+    d.update(extra)
+    return d
+
+
+def _positions_of(transfer_dict):
+    return transfer_dict["DOMAIN"]["sequence_id"]["sp|Q00001|TGT_HUMAN"]["hit_intervals"]["10-19"]["annotations"]["positions"]
+
+
+def test_min_donor_identity_zero_equals_no_option(seed_members):
+    logger = ta.logging.getLogger("test")
+    annotations = {
+        "D100_X": {"2": [_annot("P10000", "C", evidence="ECO:A")]},
+        "D40_X": {"2": [_annot("P40000", "C", evidence="ECO:B")]},
+    }
+    baseline = ta.find_and_map_annots(logger, lambda *a, **k: None, FILTER_ALIGNMENT, annotations, [], identity_detail="full")
+    with_zero = ta.find_and_map_annots(
+        logger, lambda *a, **k: None, FILTER_ALIGNMENT, annotations, [], identity_detail="full", min_donor_identity=0)
+    assert with_zero == baseline
+
+
+def test_min_donor_identity_boundary_and_strict_threshold(seed_members):
+    logger = ta.logging.getLogger("test")
+    annotations = {
+        "D100_X": {"2": [_annot("P10000", "C", evidence="ECO:100", ligand_id="L100")]},
+        "D80_X": {"2": [_annot("P80000", "C", evidence="ECO:80", ligand_id="L80")]},
+        "D50_X": {"2": [_annot("P50000", "C", evidence="ECO:50", ligand_id="L50")]},
+        "D40_X": {"2": [_annot("P40000", "C", evidence="ECO:40", ligand_id="L40")]},
+    }
+    td_50 = ta.find_and_map_annots(
+        logger, lambda *a, **k: None, FILTER_ALIGNMENT, annotations, [], identity_detail="full", min_donor_identity=50)
+    entry_50 = _positions_of(td_50)["11"]["BINDING | Site"]
+    assert entry_50["essentials"]["count"] == 3
+    assert entry_50["essentials"]["best_identity"] == 100.0
+    assert entry_50["identity"] == {"D100_X": 100.0, "D80_X": 80.0, "D50_X": 50.0}
+    assert set(entry_50["evidence"]) == {"ECO:100", "ECO:80", "ECO:50"}
+    assert set(entry_50["additional_keys"]["ligand_id"]) == {"L100", "L80", "L50"}
+
+    td_above = ta.find_and_map_annots(
+        logger, lambda *a, **k: None, FILTER_ALIGNMENT, annotations, [], identity_detail="full", min_donor_identity=50.01)
+    entry_above = _positions_of(td_above)["11"]["BINDING | Site"]
+    assert entry_above["identity"] == {"D100_X": 100.0, "D80_X": 80.0}
+    assert set(entry_above["evidence"]) == {"ECO:100", "ECO:80"}
+
+    td_100 = ta.find_and_map_annots(
+        logger, lambda *a, **k: None, FILTER_ALIGNMENT, annotations, [], identity_detail="full", min_donor_identity=100)
+    entry_100 = _positions_of(td_100)["11"]["BINDING | Site"]
+    assert entry_100["identity"] == {"D100_X": 100.0}
+    assert set(entry_100["evidence"]) == {"ECO:100"}
+
+
+def test_min_donor_identity_all_below_disappears_and_miss_fallback(seed_members):
+    """Q2=A: position supported only by <X donors disappears; position with <X hit + >=X miss becomes a miss"""
+    logger = ta.logging.getLogger("test")
+    annotations = {
+        "D30_X": {
+            "2": [_annot("P30000", "C", evidence="ECO:HIT30", description="OnlyLow")],
+            "7": [_annot("P30000", "H", evidence="ECO:HIT30", description="HitThenMiss")],
+        },
+        "D60_X": {
+            "7": [_annot("P60000", "Q", evidence="ECO:MISS60", description="HitThenMiss")],
+        },
+    }
+    td_0 = ta.find_and_map_annots(
+        logger, lambda *a, **k: None, FILTER_ALIGNMENT, annotations, [], identity_detail="full", min_donor_identity=0)
+    pos_0 = _positions_of(td_0)
+    assert "11" in pos_0
+    assert pos_0["16"]["BINDING | HitThenMiss"]["hit"] is True
+
+    td_40 = ta.find_and_map_annots(
+        logger, lambda *a, **k: None, FILTER_ALIGNMENT, annotations, [], identity_detail="full", min_donor_identity=40)
+    pos_40 = _positions_of(td_40)
+    assert "11" not in pos_40
+    miss_entry = pos_40["16"]["BINDING | HitThenMiss"]
+    assert miss_entry["hit"] is False
+    assert miss_entry["essentials"]["count"] == 1
+    assert miss_entry["essentials"]["best_identity"] == 60.0
+    assert miss_entry["identity"] == {"D60_X": 60.0}
+    assert set(miss_entry["evidence"]) == {"ECO:MISS60"}
+    assert miss_entry["provenance"]["non_seed"] == {"hit": False, "miss": True}
+
+
+def test_min_donor_identity_repeat_donor_filtered_per_row(seed_members):
+    """Q3=A: a repeat donor's 80% row transfers while its 20% row is skipped under X=40"""
+    logger = ta.logging.getLogger("test")
+    annotations = {
+        "REP_X": {
+            "2": [_annot("P90000", "C", evidence="ECO:ROW1", description="HighRow")],
+            "32": [_annot("P90000", "W", evidence="ECO:ROW2", description="LowRow")],
+        },
+    }
+    td_40 = ta.find_and_map_annots(
+        logger, lambda *a, **k: None, FILTER_ALIGNMENT, annotations, [], identity_detail="full", min_donor_identity=40)
+    pos_40 = _positions_of(td_40)
+    assert "11" in pos_40 and "BINDING | HighRow" in pos_40["11"]
+    assert "12" not in pos_40
+
+
+def test_min_donor_identity_with_identity_detail_off(seed_members):
+    """Q1=A: with identity_detail='off' and X>0, below-X donors are skipped without adding identity fields"""
+    logger = ta.logging.getLogger("test")
+    annotations = {
+        "D40_X": {"2": [_annot("P40000", "C", evidence="ECO:LOW")]},
+        "D50_X": {"2": [_annot("P50000", "C", evidence="ECO:SHARED")]},
+        "D100_X": {"2": [_annot("P10000", "C", evidence="ECO:SHARED")]},
+    }
+    td = ta.find_and_map_annots(
+        logger, lambda *a, **k: None, FILTER_ALIGNMENT, annotations, [], identity_detail="off", min_donor_identity=50)
+    entry = _positions_of(td)["11"]["BINDING | Site"]
+    assert "identity" not in entry
+    assert "best_identity" not in entry["essentials"]
+    assert entry["essentials"]["count"] == 2
+    assert set(entry["evidence"]) == {"ECO:SHARED"}
+    # identity_detail='off' preserves first-met representative order (D50_X before D100_X)
+    assert entry["evidence"]["ECO:SHARED"] == {
+        "rep_primary_accession": "P50000", "rep_mnemo_name": "D50_X", "count": 2}
+
+
+def test_min_donor_identity_skips_paired_and_none_identity(seed_members):
+    logger = ta.logging.getLogger("test")
+    annotations = {
+        "D30_X": {
+            "2": [_annot("P30000", "C", anno_type="DISULFID", description=None, paired_position="5")],
+            "5": [_annot("P30000", "Q", anno_type="DISULFID", description=None, paired_position="2")],
+        },
+        "D100_X": {"1": [_annot("P10000", "A", evidence="ECO:100")]},
+    }
+    td = ta.find_and_map_annots(
+        logger, lambda *a, **k: None, FILTER_ALIGNMENT, annotations, [], identity_detail="full", min_donor_identity=50)
+    pos = _positions_of(td)
+    assert set(pos) == {"10"}
+
+    lowercase_target_aln = [
+        "# STOCKHOLM 1.0",
+        "D100_X/1-4                        ACDE",
+        "sp|Q00001|TGT_HUMANtarget//10-13  acde",
+        "//",
+    ]
+    td_none = ta.find_and_map_annots(
+        logger, lambda *a, **k: None, lowercase_target_aln,
+        {"D100_X": {"1": [_annot("P10000", "A")]}}, [], identity_detail="full", min_donor_identity=10)
+    assert td_none == {}
 
 
 def test_caches_are_where_they_belong():

@@ -34,7 +34,7 @@ import logging
 from typing import Optional
 from configparser import ConfigParser
 from joblib import Parallel, delayed
-from utils import get_logger, IDENTITY_LEVELS, write_kra_settings
+from utils import get_logger, IDENTITY_LEVELS, validate_min_donor_identity, write_kra_settings
 
 def load_config(config_file=None):
     """Load configuration from INI file"""
@@ -88,8 +88,19 @@ def load_config(config_file=None):
             fallback="").split(),
             "identity_detail": config.get("Parameters", "identity_detail",
             fallback="summary"),
+            "min_donor_identity": _parse_ini_min_donor_identity(
+                config.get("Parameters", "min_donor_identity", fallback="0")
+            ),
         }
     return {}
+
+
+def _parse_ini_min_donor_identity(raw_value: str):
+    """Returns validated float for valid INI values, or raw string so parse_arguments reports parser.error."""
+    try:
+        return validate_min_donor_identity(raw_value)
+    except ValueError:
+        return raw_value
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description="Run the pipeline")
@@ -156,6 +167,10 @@ def parse_arguments():
                         help="Donor identity in the reports: summary (default), full or off (outputs as before "
                              "this option existed). See transfer_annotations.py --help.",
                         required=False)
+    parser.add_argument("--min-donor-identity", type=str, default=None,
+                        help="Minimum percentage identity (0-100, default 0 = off) required for an aligned donor "
+                             "row to transfer annotations.",
+                        required=False)
     parser.add_argument("--debug", action="store_true",
                         help="Write the detailed DEBUG logs in every step (very large on big families). By default "
                              "the logs are INFO: what each step did, its counts, warnings and errors",
@@ -194,6 +209,11 @@ def parse_arguments():
 
     if config.get("identity_detail", "summary") not in IDENTITY_LEVELS:
         parser.error(f"Invalid identity_detail value: '{config['identity_detail']}'. Must be one of: {', '.join(IDENTITY_LEVELS)}")
+
+    try:
+        config["min_donor_identity"] = validate_min_donor_identity(config.get("min_donor_identity", 0.0))
+    except ValueError as exc:
+        parser.error(f"Invalid min_donor_identity value: '{config.get('min_donor_identity')}'. {exc}")
 
     # Validate required parameters
     required = ["fasta", "hmm", "iprscan_path", "resource_dir", "output_dir"]
@@ -386,6 +406,7 @@ def main():
     extra_donors = getattr(args, "extra_donors", False)
     python_executable = args.python
     identity_detail = getattr(args, "identity_detail", "summary")
+    min_donor_identity = getattr(args, "min_donor_identity", 0.0)
     debug = getattr(args, "debug", False)
     debug_flag = ["--debug"] if debug else []  # passed to every step, so one switch sets the whole run's logs
     logger, timestamped_log = get_logger(args.log, debug=debug)
@@ -550,8 +571,8 @@ def main():
             f.write("")
         logger.info("EXECUTOR --- RUN_HMMALIGN.PY --- Executed.")
 
-    # Run-level settings (identity level and definition), written only when identity is on
-    write_kra_settings(output_dir, identity_detail)
+    # Run-level settings (identity level, threshold and definition), omitted only when identity is off and threshold is 0
+    write_kra_settings(output_dir, identity_detail, min_donor_identity)
 
     # transfer_annotations.py
     transfer_annotations_done = os.path.join(output_dir, "transfer_annotations.done")
@@ -573,6 +594,7 @@ def main():
                         "-o", output_dir,
                         "--eco-codes", *eco_codes,
                         "--identity-detail", identity_detail,
+                        "--min-donor-identity", str(min_donor_identity),
                         "-l", timestamped_log, *debug_flag
                     ])
         # Extra donors: transfer_annotations.py merges extra_donors.json, always together with the step above
