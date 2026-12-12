@@ -2103,6 +2103,36 @@ def merge_adjacent_ranges(ranges: list) -> None:
         else:
             i += 1
 
+def annotation_identity(annotation_dict: Dict[str, Any]) -> str:
+    """The anno_id of a donor record: its type, plus " | " and its description when it has one. Reports group
+    annotations by it, and processed_annotations keys use it, so that distinct records of one type at a donor
+    position (other ligands, other mutations) are each transferred while an identical repeat is not."""
+    anno_type = annotation_dict["type"]
+    anno_desc = annotation_dict.get("description", None)
+    return f"{anno_type} | {anno_desc}" if anno_desc is not None else anno_type
+
+
+def select_paired_record(
+    paired_annotations: list,
+    anno_type: str,
+    anno_id: str,
+    caller_annot_pos_str: str) -> Optional[Dict[str, Any]]:
+    """The record at a pair's partner position that belongs to the caller's pair: of the records of the caller's
+    type there, one that points back to the caller's position with the caller's anno_id, else one that points back,
+    else the first of that type (the choice made before records were told apart). None if the type is absent."""
+    same_type = [annotation for annotation in paired_annotations if annotation["type"] == anno_type]
+    if not same_type:
+        return None
+    pointing_back = [
+        annotation for annotation in same_type
+        if str(annotation.get("paired_position", "")) == caller_annot_pos_str
+    ]
+    for annotation in pointing_back:
+        if annotation_identity(annotation) == anno_id:
+            return annotation
+    return pointing_back[0] if pointing_back else same_type[0]
+
+
 #@measure_time_and_memory
 #@profile
 def make_anno_total_dict(
@@ -2155,7 +2185,7 @@ def make_anno_total_dict(
     paired_annot_pos_str = annotation.get("paired_position", None)
     anno_type = annotation["type"]
     anno_desc = annotation.get("description", None)
-    anno_id = f"{anno_type} | {anno_desc}" if anno_desc is not None else anno_type
+    anno_id = annotation_identity(annotation)
     anno_count = 1
     anno_evidence = {entry_mnemo_name: annotation.get("evidence", None)}
     annot_residue = annotation.get("aminoacid", None)
@@ -2277,8 +2307,11 @@ def process_annotation(
         target_sequence_continuous = continuous_sequence(target_sequence)
         if anno_type in ["DISULFID", "CROSSLNK", "SITE", "BINDING"] and paired_annot_pos_str is not None:
             paired_annotations = entry_annotations.get(paired_annot_pos_str, [])
-            paired_annotation_dict = next(
-                (annotation for annotation in paired_annotations if annotation["type"] == anno_type), None
+            paired_annotation_dict = select_paired_record(
+                paired_annotations=paired_annotations,
+                anno_type=anno_type,
+                anno_id=anno_id,
+                caller_annot_pos_str=counter_annot_pos_str
             )
             if paired_annotation_dict:
                 paired_position_res_hit, paired_result_dict = map_and_filter_annot_pos(
@@ -2323,8 +2356,15 @@ def process_annotation(
                     paired_target_position_str = "0"
                 else:
                     paired_anno_total = paired_result_dict.get("anno_total", None)
-                    paired_anno_id = paired_result_dict["anno_id"]
-                    paired_target_position_str = paired_anno_total.get("target_position", "0")
+                    if paired_anno_total is None:
+                        # The partner's record kept no evidence under good_eco_codes: the caller is added
+                        # alone, as when the partner position holds no record of its type
+                        paired_position_res_hit = False
+                        paired_anno_id = None
+                        paired_target_position_str = "0"
+                    else:
+                        paired_anno_id = paired_result_dict["anno_id"]
+                        paired_target_position_str = paired_anno_total.get("target_position", "0")
             else:
                 paired_position_res_hit = False
                 paired_anno_total = None
@@ -2357,13 +2397,17 @@ def process_annotation(
                     donor_identity=donor_identity,
                 )
                 processed_annotations.add(annotation_key)
+                # The partner's key names its own record, so that the record is not processed again as a caller;
+                # with no partner record, the caller's anno_id stands in (the key then holds target position "0")
+                paired_key_id = (annotation_identity(paired_annotation_dict) if paired_annotation_dict
+                                 else anno_id)
                 if anno_total["gapped_paired"]:
                     paired_annotation_key = (
                         entry_mnemo_name,
                         target_name,
                         paired_annot_pos_str,
                         paired_target_position_str,
-                        anno_type,
+                        paired_key_id,
                         "gapped_target_position"
                     )
                 elif anno_total["insert_column_paired"]:
@@ -2372,7 +2416,7 @@ def process_annotation(
                         target_name,
                         paired_annot_pos_str,
                         paired_target_position_str,
-                        anno_type,
+                        paired_key_id,
                         "insert_column"
                     )
                 elif anno_total["paired_target_pos_unreachable"]:
@@ -2381,7 +2425,7 @@ def process_annotation(
                         target_name,
                         paired_annot_pos_str,
                         paired_target_position_str,
-                        anno_type,
+                        paired_key_id,
                         "paired_target_pos_unreachable"
                     )
                 else:
@@ -2390,7 +2434,7 @@ def process_annotation(
                         target_name,
                         paired_annot_pos_str,
                         paired_target_position_str,
-                        anno_type,
+                        paired_key_id,
                         "match_column"
                     )
                 processed_annotations.add(paired_annotation_key)
@@ -2449,7 +2493,8 @@ def process_annotation(
                 f"at target {counter_target_pos_str} and annotated {counter_annot_pos_str} "
                 f"--- ORIGIN: No evidence of desired type"
             )
-        processed_annotations.add(annotation_key)
+        # No key is added: a later record with the same anno_id at this position, whose evidence passes
+        # good_eco_codes, must still be transferred
 
 #@measure_time_and_memory
 #@profile
@@ -2501,7 +2546,7 @@ def validate_paired_annotations(
         target_name,
         paired_annot_pos_str,
         "0",
-        paired_annotation_dict["type"],
+        annotation_identity(paired_annotation_dict),
         "gapped_target_position"
     )
 
@@ -2510,7 +2555,7 @@ def validate_paired_annotations(
         target_name,
         paired_annot_pos_str,
         "0",
-        paired_annotation_dict["type"],
+        annotation_identity(paired_annotation_dict),
         "insert_column"
     )
 
@@ -2621,7 +2666,7 @@ def validate_annotations(
     donor_identity: Optional[float] = None) -> None:
     """
     Iterate on both annotated and target sequences to find columns where the annotated sequence has annotations. See if the residue at target sequence is the same as the one on the annotated sequence, storing the result in a boolean "res_hit".
-    Regardless of hit, send to process_annotation, granted that processed_annotations does not contain the annotation key (entry_mnemo_name, target_name, counter_annot_pos_str, counter_target_pos_str and anno_type), avoiding reprocessing.
+    Regardless of hit, send to process_annotation, granted that processed_annotations does not contain the annotation key (entry_mnemo_name, target_name, counter_annot_pos_str, counter_target_pos_str and the record's anno_id, from annotation_identity), avoiding reprocessing. Keying on the anno_id rather than the type transfers every distinct record at a donor position (other ligands, other mutations) once each.
 
     Args:
         logger: Logger object for debug and info messages
@@ -2667,7 +2712,7 @@ def validate_annotations(
                             target_name,
                             pos,
                             failure_target_pos,
-                            anno_type,
+                            annotation_identity(annotation_dict),
                             "paired_target_pos_unreachable"
                         )
                         processed_annotations.add(unreachable_key)
@@ -2689,7 +2734,7 @@ def validate_annotations(
                             target_name,
                             counter_annot_pos_str,
                             failure_target_pos,
-                            anno_type,
+                            annotation_identity(annotation_dict),
                             "insert_column"  # Field to track insert col. failures
                         )
                         processed_annotations.add(insert_col_annotation_key)
@@ -2705,7 +2750,7 @@ def validate_annotations(
                         target_name,
                         counter_annot_pos_str,
                         failure_target_pos,
-                        anno_type,
+                        annotation_identity(annotation_dict),
                         "gapped_target_position" # Field to track gapped target failures
                     )
                     processed_annotations.add(gapped_annotation_key)
@@ -2733,7 +2778,7 @@ def validate_annotations(
                     target_name,
                     counter_annot_pos_str,
                     counter_target_pos_str,
-                    anno_type,
+                    annotation_identity(annotation_dict),
                     "match_column" # Field to track match successes
                 )
                 if match_annotation_key in processed_annotations:
