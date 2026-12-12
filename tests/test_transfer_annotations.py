@@ -7707,7 +7707,7 @@ def test_process_annotation_paired_failure(
         )
 
         assert ("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "205", "333", "DISULFID", "match_column") in processed_annotations
-        assert ("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "246", "373", "DISULFID", "match_column") in processed_annotations
+        assert ("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "246", "373", "DISULFID | Intrachain (with C-205); in linked form", "match_column") in processed_annotations
 
 
 def test_process_annotation_paired_success(
@@ -7802,7 +7802,7 @@ def test_process_annotation_paired_success(
         )
 
         assert ("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "205", "333", "DISULFID", "match_column") in processed_annotations
-        assert ("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "246", "373", "DISULFID", "match_column") in processed_annotations
+        assert ("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "246", "373", "DISULFID | Intrachain (with C-205); in linked form", "match_column") in processed_annotations
 
 
 def test_process_annotation_paired_no_paired_dict(
@@ -7927,7 +7927,7 @@ def test_process_annotation_paired_gapped_paired(
             target_name_mock_Q9NU22,
             "246",  # paired_annot_pos_str
             "0",    # paired_target_position_str for gap
-            "DISULFID",
+            "DISULFID | Intrachain (with C-205); in linked form",
             "gapped_target_position"
         )
 
@@ -7984,7 +7984,7 @@ def test_process_annotation_paired_insert_column(
             target_name_mock_Q9NU22,
             "246",  # paired_annot_pos_str
             "0",    # paired_target_position_str for insert
-            "DISULFID",
+            "DISULFID | Intrachain (with C-205); in linked form",
             "insert_column"
         )
 
@@ -8044,7 +8044,7 @@ def test_process_annotation_paired_match_column(
             target_name_mock_Q9NU22,
             "246",  # paired_annot_pos_str
             "373",  # actual target position for match
-            "DISULFID",
+            "DISULFID | Intrachain (with C-205); in linked form",
             "match_column"
         )
 
@@ -8278,7 +8278,7 @@ def test_validate_paired_annotations_earlier_gap(
             target_name_mock_Q9NU22,
             "246",  # paired_annot_pos_str
             "0",    # failure_target_pos
-            "DISULFID",
+            "DISULFID | Intrachain (with C-205); in linked form",
             "gapped_target_position"
         )
     }
@@ -8321,7 +8321,7 @@ def test_validate_paired_annotations_earlier_insert(
             target_name_mock_Q9NU22,
             "246",  # paired_annot_pos_str
             "0",    # failure_target_pos
-            "DISULFID",
+            "DISULFID | Intrachain (with C-205); in linked form",
             "insert_column"
         )
     }
@@ -8617,7 +8617,7 @@ def test_validate_annotations_process_annotation_parameters(
                 index=14,
                 target_residue="G",
                 processed_annotations=set(),
-                annotation_key=("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "201", "329", "BINDING", "match_column"),
+                annotation_key=("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "201", "329", "BINDING | Interacts with GTP", "match_column"),
                 donor_identity=None
             ),
             call(
@@ -8641,7 +8641,7 @@ def test_validate_annotations_process_annotation_parameters(
                 index=15,
                 target_residue="P",
                 processed_annotations=set(),
-                annotation_key=("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "202", "330", "BINDING", "match_column"),
+                annotation_key=("MCRB_ECOLI", "sp|Q9NU22|MDN1_HUMAN", "202", "330", "BINDING | Interacts with GTP", "match_column"),
                 donor_identity=None
             )
         ]
@@ -8695,7 +8695,7 @@ def test_validate_annotations_skip_processed(
             "sp|Q9NU22|MDN1_HUMAN",  # target_name
             "201",  # counter_annot_pos_str
             "329",  # counter_target_pos_str
-            "BINDING",  # anno_type
+            "BINDING | Interacts with GTP",  # anno_id
             "match_column"  # status
         ),
         (
@@ -8703,7 +8703,7 @@ def test_validate_annotations_skip_processed(
             "sp|Q9NU22|MDN1_HUMAN",
             "202",
             "330",
-            "BINDING",
+            "BINDING | Interacts with GTP",
             "match_column"
         )
     }
@@ -8846,7 +8846,7 @@ def test_validate_annotations_insert_column_position(
         target_name_mock_Q9NU22,
         "201",  # position matching the insert
         "0",    # failure_target_pos
-        "BINDING",
+        "BINDING | Interacts with GTP",
         "insert_column"
     )
 
@@ -8893,7 +8893,7 @@ def test_validate_annotations_gapped_target_position(
         target_name_mock_Q9NU22,
         "201",  # position matching the insert
         "0",    # failure_target_pos
-        "BINDING",
+        "BINDING | Interacts with GTP",
         "gapped_target_position"
     )
 
@@ -8976,7 +8976,7 @@ def test_validate_annotations_target_pos_unreachable(
         "sp|P21645|LPXD_ECOLI",
         "168",  # annotated position
         "0",   # target position (unreachable)
-        "BINDING",
+        "BINDING | Interacts with acetyl-CoA",
         "paired_target_pos_unreachable"
     )
 
