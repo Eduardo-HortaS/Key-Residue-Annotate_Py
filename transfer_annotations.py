@@ -2106,10 +2106,39 @@ def merge_adjacent_ranges(ranges: list) -> None:
 def annotation_identity(annotation_dict: Dict[str, Any]) -> str:
     """The anno_id of a donor record: its type, plus " | " and its description when it has one. Reports group
     annotations by it, and processed_annotations keys use it, so that distinct records of one type at a donor
-    position (other ligands, other mutations) are each transferred while an identical repeat is not."""
+    position (other ligands, other mutations) are each transferred while an identical repeat is not (its evidence
+    is joined to the first record's, see record_evidence)."""
     anno_type = annotation_dict["type"]
     anno_desc = annotation_dict.get("description", None)
     return f"{anno_type} | {anno_desc}" if anno_desc is not None else anno_type
+
+
+def record_evidence(annotation_dict: Dict[str, Any], records_at_position: Optional[list]) -> Any:
+    """The evidence of a donor record, joined with that of its identical repeats: the other records at the same donor
+    position with the same anno_id and the same partner (paired_position). Such repeats are one feature of the donor
+    (e.g. a ligand contact seen in several PDB entries, or once by similarity and once by experiment); the donor is
+    counted once, so their evidence items are joined into one evidence string, in record order and without repeats,
+    as UniProt lists every evidence of a feature. A record without repeats keeps its evidence as given. Records with
+    the same anno_id but different partners are alternative pairs, not repeats."""
+    own_evidence = annotation_dict.get("evidence", None)
+    anno_id = annotation_identity(annotation_dict)
+    partner = str(annotation_dict.get("paired_position", None))
+    repeats = [record for record in (records_at_position or [])
+               if isinstance(record, dict) and "type" in record and annotation_identity(record) == anno_id
+               and str(record.get("paired_position", None)) == partner]
+    if len(repeats) < 2 or not any(record is annotation_dict for record in repeats):
+        return own_evidence
+    items = []
+    for record in repeats:
+        evidence = record.get("evidence", None)
+        evidence = evidence[0] if isinstance(evidence, list) and evidence else evidence
+        if not evidence:
+            continue
+        for item in str(evidence).split(", "):
+            item = item.strip()
+            if item and item not in items:
+                items.append(item)
+    return ", ".join(items) if items else own_evidence
 
 
 def select_paired_record(
@@ -2187,7 +2216,8 @@ def make_anno_total_dict(
     anno_desc = annotation.get("description", None)
     anno_id = annotation_identity(annotation)
     anno_count = 1
-    anno_evidence = {entry_mnemo_name: annotation.get("evidence", None)}
+    anno_evidence = {entry_mnemo_name: record_evidence(
+        annotation, (entry_annotations or {}).get(counter_annot_pos_str))}
     annot_residue = annotation.get("aminoacid", None)
 
     if anno_evidence[entry_mnemo_name] and good_eco_codes:

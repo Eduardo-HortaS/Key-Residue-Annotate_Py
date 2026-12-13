@@ -5,7 +5,8 @@ processed_annotations keys name a record by its anno_id (type, plus description 
 records of one type at a donor position (other ligands, other mutations) are each transferred, while an identical
 repeat is not counted twice. A pair's partner is the record at the partner position that points back with the
 caller's anno_id. A record whose evidence fails good_eco_codes adds nothing and blocks nothing, and a pair whose
-partner fails it keeps the caller alone.
+partner fails it keeps the caller alone. The evidence of identical repeats (same position, anno_id and partner) is
+joined into one evidence string, the donor still counted once.
 
 Donor and target sequences are identical in every case, so every column is a match column: donor positions
 10..29 map to target positions 100..119.
@@ -19,6 +20,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from transfer_annotations import (
     annotation_identity,
+    record_evidence,
     select_paired_record,
     validate_annotations,
 )
@@ -105,10 +107,60 @@ def test_distinct_records_of_one_type_are_all_transferred():
     assert all(value[0] == 1 for value in result["102"].values())
 
 
-def test_an_identical_repeat_is_counted_once():
+def test_an_identical_repeat_is_counted_once_with_its_evidence_joined():
     result = transfer({12: [record("BINDING", "Interacts with X"),
                             record("BINDING", "Interacts with X", evidence="ECO:0000269|PubMed:2")]})
-    assert result == {"102": {"BINDING | Interacts with X": (1, True, [], [EXPERIMENTAL])}}
+    assert result == {"102": {"BINDING | Interacts with X": (
+        1, True, [], ["ECO:0000269|PubMed:1, ECO:0000269|PubMed:2"])}}
+
+
+def test_repeats_join_evidence_in_record_order_without_repeated_items():
+    result = transfer({12: [record("BINDING", "Interacts with X", evidence="ECO:0000250|UniProtKB:P1"),
+                            record("BINDING", "Interacts with X", evidence="ECO:0000269|PubMed:2, ECO:0007744|PDB:1ABC"),
+                            record("BINDING", "Interacts with X", evidence="ECO:0000269|PubMed:2")]})
+    assert result == {"102": {"BINDING | Interacts with X": (
+        1, True, [], ["ECO:0000250|UniProtKB:P1, ECO:0000269|PubMed:2, ECO:0007744|PDB:1ABC"])}}
+
+
+def test_joined_evidence_is_filtered_item_by_item():
+    result = transfer({12: [record("BINDING", "Interacts with X", evidence=SEQUENCE_MODEL),
+                            record("BINDING", "Interacts with X", evidence="ECO:0000269|PubMed:2"),
+                            record("BINDING", "Interacts with X")]}, good_eco_codes=["ECO:0000269"])
+    assert result == {"102": {"BINDING | Interacts with X": (
+        1, True, [], ["ECO:0000269|PubMed:2, ECO:0000269|PubMed:1"])}}
+
+
+def test_a_record_without_repeats_keeps_its_evidence_as_given():
+    as_given = "ECO:0000269|PubMed:1, ECO:0000269|PubMed:1"
+    result = transfer({12: [record("BINDING", "Interacts with X", evidence=as_given),
+                            record("BINDING", "Interacts with Y", evidence="ECO:0000269|PubMed:2")]})
+    assert result["102"]["BINDING | Interacts with X"][3] == [as_given]
+    assert result["102"]["BINDING | Interacts with Y"][3] == ["ECO:0000269|PubMed:2"]
+
+
+def test_a_partner_with_repeats_joins_their_evidence():
+    result = transfer({12: [record("DISULFID", paired_position=15)],
+                       15: [record("DISULFID", paired_position=12),
+                            record("DISULFID", evidence="ECO:0007744|PDB:1ABC", paired_position=12)]})
+    assert result == {"102": {"DISULFID": (1, True, ["105"], [EXPERIMENTAL])},
+                      "105": {"DISULFID": (1, True, ["102"], ["ECO:0000269|PubMed:1, ECO:0007744|PDB:1ABC"])}}
+
+
+def test_alternative_pairs_are_not_repeats():
+    """A cysteine in two disulfides: same anno_id, different partners; their evidence is not joined"""
+    cysteine = [record("DISULFID", paired_position=15),
+                record("DISULFID", evidence="ECO:0007744|PDB:1ABC", paired_position=18)]
+    assert record_evidence(cysteine[0], cysteine) == EXPERIMENTAL
+    assert record_evidence(cysteine[1], cysteine) == "ECO:0007744|PDB:1ABC"
+
+
+def test_record_evidence_reads_listed_evidence_and_ignores_other_records():
+    first = record("BINDING", "Interacts with X")
+    listed = record("BINDING", "Interacts with X", evidence=["ECO:0000269|PubMed:2"])
+    other = record("BINDING", "Interacts with Y", evidence="ECO:0000269|PubMed:3")
+    assert record_evidence(first, [first, other, listed]) == "ECO:0000269|PubMed:1, ECO:0000269|PubMed:2"
+    assert record_evidence(first, None) == EXPERIMENTAL
+    assert record_evidence(first, [record("BINDING", "Interacts with X")]) == EXPERIMENTAL
 
 
 def test_a_record_failing_the_evidence_filter_does_not_block_later_records():
