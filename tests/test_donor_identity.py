@@ -18,7 +18,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import transfer_annotations as ta
 from make_view_jsons import merge_nested_data
-from utils import IDENTITY_LEVELS, IDENTITY_DEFINITION, kra_settings, validate_min_donor_identity, write_kra_settings
+from utils import (IDENTITY_LEVELS, IDENTITY_DEFINITION, clean_eco_codes, kra_settings, validate_min_donor_identity,
+                   write_kra_settings)
 
 
 def scorer_identity(target_row: str, donor_row: str):
@@ -378,6 +379,42 @@ def test_settings_levels_and_file(tmp_path):
         "identity_detail": "full", "min_donor_identity": 0.0, "identity_definition": IDENTITY_DEFINITION}
     assert kra_settings("summary", 40) == {
         "identity_detail": "summary", "min_donor_identity": 40.0, "identity_definition": IDENTITY_DEFINITION}
+
+
+def test_settings_eco_codes(tmp_path):
+    """The ECO codes donors were filtered by are recorded only when given, and alone are enough to write the file"""
+    import json
+    codes = ["ECO:0000269", "ECO:0007744", "ECO:0000314"]
+    for empty in (None, [], ""):
+        assert "eco_codes" not in kra_settings("summary", 0, empty)
+        assert write_kra_settings(str(tmp_path / "none"), "off", 0, empty) is None
+    assert not (tmp_path / "none").exists()
+    assert kra_settings("summary", 0, codes) == {
+        "identity_detail": "summary", "min_donor_identity": 0.0, "identity_definition": IDENTITY_DEFINITION,
+        "eco_codes": codes}
+    assert list(kra_settings("summary", 0, codes))[-1] == "eco_codes"
+    path = write_kra_settings(str(tmp_path / "codes_only"), "off", 0, codes)
+    assert json.load(open(path)) == {
+        "identity_detail": "off", "min_donor_identity": 0.0, "identity_definition": IDENTITY_DEFINITION,
+        "eco_codes": codes}
+
+
+@pytest.mark.parametrize("raw, expected", [
+    (["ECO:0000269", "ECO:0000314"], ["ECO:0000269", "ECO:0000314"]),
+    (['"ECO:0000269",', "[ECO:0000314]"], ["ECO:0000269", "ECO:0000314"]),
+    (None, []), ([], []), ("", []),
+])
+def test_clean_eco_codes(raw, expected):
+    assert clean_eco_codes(raw) == expected
+
+
+def test_transfer_annotations_records_the_codes_it_filters_by(monkeypatch):
+    """transfer_annotations.py cleans its --eco-codes with the same function the settings record uses"""
+    raw = ['"ECO:0000269",', "[ECO:0000314]"]
+    monkeypatch.setattr(sys, "argv", ["transfer_annotations.py", "-iA", "x.sth", "-r", "r", "-d", "PF00001",
+                                      "-o", "o", "--eco-codes", *raw])
+    assert ta.parse_arguments().eco_codes == clean_eco_codes(raw) == kra_settings(
+        "summary", 0, raw)["eco_codes"]
 
 
 @pytest.mark.parametrize("raw, expected", [

@@ -201,17 +201,24 @@ workflow {
     }
 
     //
-    // RUN-LEVEL SETTINGS: identity level, minimum threshold and definition, as executor.py writes them (utils.kra_settings);
-    // omitted only when identity_detail is off and min_donor_identity is 0, so such a run matches pre-option outputs
+    // RUN-LEVEL SETTINGS: identity level, minimum threshold and definition, and the ECO codes when given, as executor.py
+    // writes them (utils.kra_settings); omitted only when identity_detail is off, min_donor_identity is 0 and no ECO
+    // codes are given, so such a run matches pre-option outputs. The codes are those transfer_annotations.py receives
+    // (split on whitespace) and filters by (utils.clean_eco_codes: quotes, brackets and commas stripped from the ends)
     //
-    if (params.identity_detail != 'off' || min_donor_identity > 0.0d) {
+    def eco_codes = params.eco_codes ? params.eco_codes.toString().tokenize().collect { it.replaceAll(/^[",\[\]]+|[",\[\]]+$/, '') } : []
+    if (params.identity_detail != 'off' || min_donor_identity > 0.0d || eco_codes) {
         def settings_file = file("${params.outdir}/pipeline_info/kra_settings.json")
         settings_file.parent.mkdirs()
-        settings_file.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
+        def settings = [
             identity_detail    : params.identity_detail,
             min_donor_identity : min_donor_identity,
             identity_definition: "Percentage of the target's residues in the match columns of the domain hit (upper-case letters in the hmmalign alignment) that the donor has identical in the same column. Domain-level, not full-length; dividing by the target's residues keeps a short donor fragment from scoring high. Rounded to 2 decimals."
-        ]))
+        ]
+        if (eco_codes) {
+            settings.eco_codes = eco_codes
+        }
+        settings_file.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(settings))
     }
 
     //

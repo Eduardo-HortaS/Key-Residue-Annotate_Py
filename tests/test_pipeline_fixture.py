@@ -74,14 +74,14 @@ disable_res_iprscan = False
 threads = 4
 total_memory = 6
 nucleotide = false
-eco_codes =
+eco_codes ={eco_codes}
 """
 
 
 def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
-                            identity_detail: str = None, min_donor_identity=None) -> str:
+                            identity_detail: str = None, min_donor_identity=None, eco_codes=None) -> str:
     """Runs executor.py on the fixture inside run_dir and returns its output directory.
-    identity_detail: off|summary|full, or None for the default (summary)."""
+    identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None."""
     output_dir = os.path.join(run_dir, "out")
     resource_dir = os.path.join(run_dir, "resources")
     shutil.copytree(FIXTURE_RESOURCES, resource_dir)
@@ -98,7 +98,8 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
         f.write(config_template.format(
             fasta=FIXTURE_FASTA, hmm=FIXTURE_HMM, resource_dir=resource_dir + os.sep,
             output_dir=output_dir + os.sep, python=sys.executable,
-            log=os.path.join(run_dir, "executor.log")))
+            log=os.path.join(run_dir, "executor.log"),
+            eco_codes=" " + " ".join(eco_codes) if eco_codes else ""))
         if extra_donors:
             f.write("extra_donors = true\n")
         if debug:
@@ -115,9 +116,9 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
 
 
 def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
-                            identity_detail: str = None, min_donor_identity=None) -> str:
+                            identity_detail: str = None, min_donor_identity=None, eco_codes=None) -> str:
     """Runs main.nf on the fixture inside run_dir and returns its --outdir.
-    identity_detail: off|summary|full, or None for the default (summary)."""
+    identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None."""
     output_dir = os.path.join(run_dir, "results")
     resource_dir = os.path.join(run_dir, "resources")
     shutil.copytree(FIXTURE_RESOURCES, resource_dir)
@@ -136,6 +137,8 @@ def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
         command += ["--identity_detail", identity_detail]
     if min_donor_identity is not None:
         command += ["--min_donor_identity", str(min_donor_identity)]
+    if eco_codes:
+        command += ["--eco_codes", " ".join(eco_codes)]
     result = subprocess.run(command, cwd=run_dir, env=RUN_ENV, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
     return output_dir

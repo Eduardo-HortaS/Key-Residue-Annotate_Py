@@ -571,8 +571,9 @@ def main():
             f.write("")
         logger.info("EXECUTOR --- RUN_HMMALIGN.PY --- Executed.")
 
-    # Run-level settings (identity level, threshold and definition), omitted only when identity is off and threshold is 0
-    write_kra_settings(output_dir, identity_detail, min_donor_identity)
+    # Run-level settings (identity level, threshold and definition, and the ECO codes when given), omitted only when
+    # identity is off, threshold is 0 and no ECO codes are given
+    write_kra_settings(output_dir, identity_detail, min_donor_identity, eco_codes)
 
     # transfer_annotations.py
     transfer_annotations_done = os.path.join(output_dir, "transfer_annotations.done")
