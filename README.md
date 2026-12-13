@@ -73,7 +73,7 @@ nextflow run main.nf -profile conda \
     --iprscan_path /path/to/interproscan.sh --cpu_cores_iprscan 8 --max_cpus 12 --max_memory 14.GB
 ```
 
-Instead of running InterProScan, precomputed results can be given with `--iprscan_precomputed <dir>` (one `<sequence>/iprscan.tsv` per sequence, sequence names with `|` replaced by `-`), or InterProScan can be skipped with `--skip_iprscan true` (no GO comparison is made then). Other parameters: `--eco_codes`, `--bit_cutoffs` (gathering, trusted or noise), `--trim`, `--nucleotide` and `--extra_donors` (below).
+Instead of running InterProScan, precomputed results can be given with `--iprscan_precomputed <dir>` (one `<sequence>/iprscan.tsv` per sequence, sequence names with `|` replaced by `-`), or InterProScan can be skipped with `--skip_iprscan true` (no GO comparison is made then). Other parameters: `--eco_codes` (transfer only donor annotations with these evidence codes, space-separated and written with their prefix, e.g. `--eco_codes "ECO:0000269 ECO:0000314"`; recorded in `pipeline_info/kra_settings.json`), `--bit_cutoffs` (gathering, trusted or noise), `--trim`, `--nucleotide` and `--extra_donors` (below).
 
 ### Extra donors
 
@@ -123,7 +123,7 @@ Currently, the output files include:
 
 PF*_report.json: transferred annotations and metadata per domain for a sequence, containing only data for subsequences that were hits for that domain. Each annotation records its supporting donors and their provenance (seed or extra donors). With `identity_detail` summary or full, it also records how identical they are to the target (see Donor identity).
 
-pipeline_info/kra_settings.json: the identity level, minimum donor identity and definition used for the run (omitted only when `identity_detail` is off and `min_donor_identity` is 0).
+pipeline_info/kra_settings.json: the identity level, minimum donor identity and definition used for the run, and the ECO codes donors were filtered by when given (omitted only when `identity_detail` is off, `min_donor_identity` is 0 and no ECO codes are given).
 
 aggregated_report.json: groups the same data as the files above, but for the whole sequence and all hits across domains.
 

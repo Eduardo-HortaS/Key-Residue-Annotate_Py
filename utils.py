@@ -251,26 +251,39 @@ def validate_min_donor_identity(value) -> float:
     return 0.0 if num == 0.0 else num
 
 
-def kra_settings(identity_detail: str, min_donor_identity: float = 0.0) -> dict:
+def clean_eco_codes(eco_codes) -> list:
+    """ECO codes as transfer_annotations.py filters by them: each given code without quotes, brackets or commas at its
+    ends. A code is compared with the part of an evidence item before '|', so it is written with its prefix
+    (ECO:0000269)."""
+    return [code.strip('",[]') for code in (eco_codes or [])]
+
+
+def kra_settings(identity_detail: str, min_donor_identity: float = 0.0, eco_codes=None) -> dict:
     """Run-level settings written to <output>/pipeline_info/kra_settings.json (omitted only when
-    identity_detail is "off" and min_donor_identity is 0, so such a run matches pre-option outputs).
+    identity_detail is "off", min_donor_identity is 0 and no ECO codes are given, so such a run matches pre-option
+    outputs). eco_codes, the evidence codes donors were filtered by, is recorded only when given.
     main.nf writes the same content."""
-    return {
+    settings = {
         "identity_detail": identity_detail,
         "min_donor_identity": validate_min_donor_identity(min_donor_identity),
         "identity_definition": IDENTITY_DEFINITION,
     }
+    codes = clean_eco_codes(eco_codes)
+    if codes:
+        settings["eco_codes"] = codes
+    return settings
 
 
-def write_kra_settings(output_dir: str, identity_detail: str, min_donor_identity: float = 0.0) -> Optional[str]:
-    """Writes kra_settings.json under output_dir/pipeline_info unless identity_detail is "off" and
-    min_donor_identity is 0; returns its path."""
+def write_kra_settings(output_dir: str, identity_detail: str, min_donor_identity: float = 0.0,
+                       eco_codes=None) -> Optional[str]:
+    """Writes kra_settings.json under output_dir/pipeline_info unless identity_detail is "off", min_donor_identity
+    is 0 and no ECO codes are given; returns its path."""
     min_id = validate_min_donor_identity(min_donor_identity)
-    if identity_detail == "off" and min_id == 0.0:
+    if identity_detail == "off" and min_id == 0.0 and not clean_eco_codes(eco_codes):
         return None
     path = os.path.join(output_dir, "pipeline_info", "kra_settings.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(kra_settings(identity_detail, min_id), f, indent=4)
+        json.dump(kra_settings(identity_detail, min_id, eco_codes), f, indent=4)
     return path
 

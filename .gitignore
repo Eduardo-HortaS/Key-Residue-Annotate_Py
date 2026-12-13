@@ -98,3 +98,7 @@ roda_todos_proteomas.sh
 
 # Local-only files: kept on the machines, never pushed
 local_only/
+
+# Working notes: only the README is part of the repository
+*.md
+!README.md

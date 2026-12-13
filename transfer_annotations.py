@@ -77,7 +77,7 @@ from goatools.obo_parser import GODag
 from goatools.semsim.termwise.wang import SsWang
 import numpy as np
 import pandas as pd
-from utils import get_logger, get_multi_logger, IDENTITY_LEVELS, IDENTITY_DEFINITION, validate_min_donor_identity
+from utils import get_logger, get_multi_logger, IDENTITY_LEVELS, IDENTITY_DEFINITION, validate_min_donor_identity, clean_eco_codes
 # from modules.decorators import measure_time_and_memory
 # from memory_profiler import profile
 
@@ -124,7 +124,7 @@ def parse_arguments():
 
     # Clean eco codes - remove any quotes, brackets and commas
     if args.eco_codes:
-        args.eco_codes = [code.strip('",[]') for code in args.eco_codes]
+        args.eco_codes = clean_eco_codes(args.eco_codes)
 
     return args
 
