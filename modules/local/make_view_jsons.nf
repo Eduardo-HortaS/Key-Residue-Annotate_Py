@@ -22,28 +22,19 @@ process MAKE_VIEW_JSONS {
     """
     mkdir -p logs
 
-    # Run make_view_jsons for every sequence; a sequence without domains exits 0 and gets no views. Any other
-    # failure is recorded, and once every sequence has run the step fails listing them, so no sequence is left
-    # without its views while the run reports success.
-    mkdir -p errors
-    : > failed_sequences.txt
-    for seq_dir in sequences/*/; do
-        seq_name=\$(basename \$seq_dir)
-        if ! python ${projectDir}/make_view_jsons.py \\
-            --sequence-dir \$seq_dir \\
-            --sequence "\$seq_name" \\
-            --log logs/make_views_\${seq_name}.log \\
-            ${args} 2> errors/\${seq_name}.err; then
-            echo "\$seq_name" >> failed_sequences.txt
-        fi
-    done
-    if [ -s failed_sequences.txt ]; then
-        echo "MAKE_VIEW_JSONS: \$(wc -l < failed_sequences.txt) sequence(s) failed:" >&2
-        sort failed_sequences.txt | while read -r seq_name; do
-            echo "  \$seq_name: \$(awk 'NF' errors/\${seq_name}.err | tail -n 1)" >&2
-        done
-        exit 1
-    fi
+    # Run make_view_jsons for every sequence, task.cpus at a time (bin/run_per_sequence.sh, as executor.py's
+    # run_per_sequence_step); a sequence without domains exits 0 and gets no views. Any other failure is recorded,
+    # and once every sequence has run the step fails listing them, so no sequence is left without its views while
+    # the run reports success.
+    make_views_one() {
+        python ${projectDir}/make_view_jsons.py \\
+            --sequence-dir \$2 \\
+            --sequence "\$1" \\
+            --log logs/make_views_\$1.log \\
+            ${args}
+    }
+    export -f make_views_one
+    bash ${projectDir}/bin/run_per_sequence.sh MAKE_VIEW_JSONS ${task.cpus} make_views_one
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":

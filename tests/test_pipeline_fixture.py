@@ -116,9 +116,11 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
 
 
 def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
-                            identity_detail: str = None, min_donor_identity=None, eco_codes=None) -> str:
+                            identity_detail: str = None, min_donor_identity=None, eco_codes=None,
+                            threads: int = 1) -> str:
     """Runs main.nf on the fixture inside run_dir and returns its --outdir.
-    identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None."""
+    identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None.
+    threads: --threads, which is also how many sequences MERGE_REPORTS and MAKE_VIEW_JSONS run at once."""
     output_dir = os.path.join(run_dir, "results")
     resource_dir = os.path.join(run_dir, "resources")
     shutil.copytree(FIXTURE_RESOURCES, resource_dir)
@@ -127,7 +129,7 @@ def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
         "-w", os.path.join(run_dir, "work"),
         "--fasta", FIXTURE_FASTA, "--hmm", FIXTURE_HMM, "--resources", resource_dir,
         "--iprscan_precomputed", FIXTURE_IPRSCAN, "--outdir", output_dir,
-        "--threads", "1", "--max_cpus", "4", "--max_memory", "6.GB",
+        "--threads", str(threads), "--max_cpus", "4", "--max_memory", "6.GB",
     ]
     if extra_donors:
         command.append("--extra_donors")
@@ -228,6 +230,12 @@ def nextflow_output_dir(tmp_path_factory):
     if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
         pytest.skip("HMMER or Nextflow not found")
     return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow")))
+
+
+@pytest.fixture(scope="module")
+def nextflow_output_dir_threads(tmp_path_factory):
+    """The fixture through Nextflow with --threads 4: MERGE_REPORTS and MAKE_VIEW_JSONS run 4 sequences at once"""
+    return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow_threads")), threads=4)
 
 
 @pytest.fixture(scope="module")
@@ -457,6 +465,26 @@ def test_executor_fixture_extra_donors_no_self_annotation(executor_output_dir_ex
                 for (_, anno_id), entry in annotation_entries(interval).items():
                     donors = {e.get("rep_mnemo_name") for e in (entry.get("evidence") or {}).values()}
                     assert mnemonic not in donors, (sequence, domain, anno_id)
+
+
+def test_parallel_merge_and_views_give_the_same_outputs(executor_output_dir, nextflow_output_dir,
+                                                        nextflow_output_dir_threads):
+    """With --threads 4 the last two steps run 4 sequences at once, and every output equals the serial run's and
+    executor.py's"""
+    for reference in (nextflow_output_dir, executor_output_dir):
+        comparison = compare_outputs(reference, nextflow_output_dir_threads)
+        assert comparison["different"] == []
+        assert comparison["only_nextflow"] == []
+    serial = compare_outputs(nextflow_output_dir, nextflow_output_dir_threads)
+    assert serial["only_executor"] == []  # here "executor" is the serial Nextflow run: nothing missing
+    run_dir = os.path.dirname(nextflow_output_dir_threads)
+    commands = []
+    for dirpath, _, filenames in os.walk(os.path.join(run_dir, "work")):
+        if ".command.sh" in filenames:
+            with open(os.path.join(dirpath, ".command.sh"), encoding="utf-8") as f:
+                commands.append(f.read())
+    for step in ("MERGE_REPORTS", "MAKE_VIEW_JSONS"):
+        assert any(f"run_per_sequence.sh {step} 4 " in c for c in commands), step
 
 
 def test_nextflow_reproduces_executor_with_extra_donors(executor_output_dir_extra_donors, nextflow_output_dir_extra_donors):
