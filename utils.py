@@ -251,6 +251,22 @@ def validate_min_donor_identity(value) -> float:
     return 0.0 if num == 0.0 else num
 
 
+# How many domain hits (hit intervals) transfer_annotations.py processes at once in a family; it bounds the step's
+# memory, which grows with them (about 0.29 GB per hit for the protein kinase family PF00069 with extra donors).
+DEFAULT_CHUNK_INTERVALS = 16
+
+
+def validate_chunk_intervals(value) -> int:
+    """Validates transfer_chunk_intervals: a whole number >= 0 (0 = the whole family at once)."""
+    message = "transfer_chunk_intervals must be a whole number, 0 or more (0 = the whole family at once)"
+    if isinstance(value, bool) or value is None:
+        raise ValueError(message)
+    text = str(value).strip()
+    if not text.isdigit():
+        raise ValueError(message)
+    return int(text)
+
+
 def clean_eco_codes(eco_codes) -> list:
     """ECO codes as transfer_annotations.py filters by them: each given code without quotes, brackets or commas at its
     ends. A code is compared with the part of an evidence item before '|', so it is written with its prefix

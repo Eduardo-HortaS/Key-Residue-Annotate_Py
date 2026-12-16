@@ -34,7 +34,8 @@ import logging
 from typing import Optional
 from configparser import ConfigParser
 from joblib import Parallel, delayed
-from utils import get_logger, IDENTITY_LEVELS, validate_min_donor_identity, write_kra_settings
+from utils import (get_logger, IDENTITY_LEVELS, validate_min_donor_identity, write_kra_settings, DEFAULT_CHUNK_INTERVALS,
+                   validate_chunk_intervals)
 
 def load_config(config_file=None):
     """Load configuration from INI file"""
@@ -91,6 +92,8 @@ def load_config(config_file=None):
             "min_donor_identity": _parse_ini_min_donor_identity(
                 config.get("Parameters", "min_donor_identity", fallback="0")
             ),
+            "transfer_chunk_intervals": config.get("Parameters", "transfer_chunk_intervals",
+            fallback=str(DEFAULT_CHUNK_INTERVALS)),
         }
     return {}
 
@@ -171,6 +174,11 @@ def parse_arguments():
                         help="Minimum percentage identity (0-100, default 0 = off) required for an aligned donor "
                              "row to transfer annotations.",
                         required=False)
+    parser.add_argument("--transfer-chunk-intervals", type=str, default=None,
+                        help=f"How many domain hits of a family the transfer step processes at once (default "
+                             f"{DEFAULT_CHUNK_INTERVALS}; 0 = the whole family). Lower it if large families run out of "
+                             "memory; the results do not depend on it.",
+                        required=False)
     parser.add_argument("--debug", action="store_true",
                         help="Write the detailed DEBUG logs in every step (very large on big families). By default "
                              "the logs are INFO: what each step did, its counts, warnings and errors",
@@ -214,6 +222,12 @@ def parse_arguments():
         config["min_donor_identity"] = validate_min_donor_identity(config.get("min_donor_identity", 0.0))
     except ValueError as exc:
         parser.error(f"Invalid min_donor_identity value: '{config.get('min_donor_identity')}'. {exc}")
+
+    try:
+        config["transfer_chunk_intervals"] = validate_chunk_intervals(
+            config.get("transfer_chunk_intervals", DEFAULT_CHUNK_INTERVALS))
+    except ValueError as exc:
+        parser.error(f"Invalid transfer_chunk_intervals value: '{config.get('transfer_chunk_intervals')}'. {exc}")
 
     # Validate required parameters
     required = ["fasta", "hmm", "iprscan_path", "resource_dir", "output_dir"]
@@ -407,6 +421,7 @@ def main():
     python_executable = args.python
     identity_detail = getattr(args, "identity_detail", "summary")
     min_donor_identity = getattr(args, "min_donor_identity", 0.0)
+    chunk_intervals = getattr(args, "transfer_chunk_intervals", DEFAULT_CHUNK_INTERVALS)
     debug = getattr(args, "debug", False)
     debug_flag = ["--debug"] if debug else []  # passed to every step, so one switch sets the whole run's logs
     logger, timestamped_log = get_logger(args.log, debug=debug)
@@ -596,6 +611,7 @@ def main():
                         "--eco-codes", *eco_codes,
                         "--identity-detail", identity_detail,
                         "--min-donor-identity", str(min_donor_identity),
+                        "--chunk-intervals", str(chunk_intervals),
                         "-l", timestamped_log, *debug_flag
                     ])
         # Extra donors: transfer_annotations.py merges extra_donors.json, always together with the step above

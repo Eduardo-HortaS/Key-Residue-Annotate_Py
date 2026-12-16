@@ -199,6 +199,9 @@ workflow {
     if (min_donor_identity == 0.0d) {
         min_donor_identity = 0.0d
     }
+    if (params.transfer_chunk_intervals instanceof Boolean || !(params.transfer_chunk_intervals?.toString()?.trim() ==~ /\d+/)) {
+        error "--transfer_chunk_intervals must be a whole number, 0 or more (0 = the whole family at once; got '${params.transfer_chunk_intervals}')"
+    }
 
     //
     // RUN-LEVEL SETTINGS: identity level, minimum threshold and definition, and the ECO codes when given, as executor.py
