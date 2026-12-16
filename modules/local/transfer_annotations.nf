@@ -27,6 +27,7 @@ process TRANSFER_ANNOTATIONS {
     def extra_donors_flag = params.extra_donors ? '--extra-donors' : ''
     def identity_detail = "--identity-detail ${params.identity_detail}"
     def min_donor_identity = "--min-donor-identity ${params.min_donor_identity}"
+    def chunk_intervals = "--chunk-intervals ${params.transfer_chunk_intervals}"
     """
     mkdir -p logs
 
@@ -52,6 +53,7 @@ process TRANSFER_ANNOTATIONS {
         ${extra_donors_flag} \\
         ${identity_detail} \\
         ${min_donor_identity} \\
+        ${chunk_intervals} \\
         --log logs/transfer_${domain_accession}.log \\
         ${args}
 

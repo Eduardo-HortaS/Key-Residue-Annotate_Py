@@ -189,6 +189,13 @@
                     "maximum": 100,
                     "description": "Minimum percentage identity (0-100, default 0 = off) required for an aligned donor row to transfer annotations to a target domain hit.",
                     "fa_icon": "fas fa-filter"
+                },
+                "transfer_chunk_intervals": {
+                    "type": "integer",
+                    "default": 16,
+                    "minimum": 0,
+                    "description": "How many domain hits of a family the transfer step processes at once (0 = the whole family). Its memory grows with them; the results do not depend on it.",
+                    "fa_icon": "fas fa-layer-group"
                 }
             }
         },

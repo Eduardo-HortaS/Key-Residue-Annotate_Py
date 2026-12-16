@@ -77,7 +77,8 @@ from goatools.obo_parser import GODag
 from goatools.semsim.termwise.wang import SsWang
 import numpy as np
 import pandas as pd
-from utils import get_logger, get_multi_logger, IDENTITY_LEVELS, IDENTITY_DEFINITION, validate_min_donor_identity, clean_eco_codes
+from utils import (get_logger, get_multi_logger, IDENTITY_LEVELS, IDENTITY_DEFINITION, validate_min_donor_identity,
+                   clean_eco_codes, DEFAULT_CHUNK_INTERVALS, validate_chunk_intervals)
 # from modules.decorators import measure_time_and_memory
 # from memory_profiler import profile
 
@@ -111,6 +112,10 @@ def parse_arguments():
     parser.add_argument("--min-donor-identity", type=str, default="0",
         help="Minimum percentage identity (0-100, default 0 = off) required for an aligned donor row to "
              "transfer annotations to a target domain hit. " + IDENTITY_DEFINITION)
+    parser.add_argument("--chunk-intervals", type=str, default=str(DEFAULT_CHUNK_INTERVALS),
+        help="How many domain hits (hit intervals) of the family to process at once (default "
+             f"{DEFAULT_CHUNK_INTERVALS}; 0 = the whole family). Memory grows with them, and the results do not "
+             "depend on it; a target's hits are never split, so a target with more forms its own group.")
     parser.add_argument("--debug", action="store_true", required=False,
                         help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", required=False, default="logs/transfer_annotations.log", type=str, help="Log path")
@@ -121,6 +126,10 @@ def parse_arguments():
         args.min_donor_identity = validate_min_donor_identity(args.min_donor_identity)
     except ValueError as exc:
         parser.error(f"Invalid --min-donor-identity value '{args.min_donor_identity}': {exc}")
+    try:
+        args.chunk_intervals = validate_chunk_intervals(args.chunk_intervals)
+    except ValueError as exc:
+        parser.error(f"Invalid --chunk-intervals value '{args.chunk_intervals}': {exc}")
 
     # Clean eco codes - remove any quotes, brackets and commas
     if args.eco_codes:
@@ -1541,6 +1550,7 @@ def write_reports(
     multi_logger: Callable,
     transfer_dict: dict,
     output_dir: str,
+    family_report: "FamilyReportWriter" = None,
 ) -> None:
     """Writes transfer results to JSON files in two formats.
 
@@ -1555,6 +1565,8 @@ def write_reports(
         multi_logger: Callable for logging to multiple loggers - use for warning+ level
         transfer_dict: Transfer results to be written
         output_dir: Base output directory
+        family_report: When the family is transferred a group of targets at a time (main), the FamilyReportWriter
+            the complete report is written through, target by target; None writes it here, whole
 
     Note:
         Converts set/tuple data to lists for JSON serialization
@@ -1576,20 +1588,25 @@ def write_reports(
 
     sequence_data = transfer_dict["domain"][pfam_id]["sequence_id"]
 
-    # Write the entire transfer_dict to the pfam_id subdir
-    pfam_dir = os.path.join(output_dir, pfam_id)
-    os.makedirs(pfam_dir, exist_ok=True)
-    entire_report_path = os.path.join(pfam_dir, pfam_id + "_report.json")
+    if family_report is not None:
+        # One group of the family's targets: appended to the complete report, which the writer keeps open
+        for target_name, target_data in sequence_data.items():
+            family_report.add(pfam_id, target_name, target_data)
+    else:
+        # Write the entire transfer_dict to the pfam_id subdir
+        pfam_dir = os.path.join(output_dir, pfam_id)
+        os.makedirs(pfam_dir, exist_ok=True)
+        entire_report_path = os.path.join(pfam_dir, pfam_id + "_report.json")
 
-    structured_report = {
-        "domain_id": pfam_id,
-        "sequences": sequence_data
-    }
+        structured_report = {
+            "domain_id": pfam_id,
+            "sequences": sequence_data
+        }
 
-    with open(entire_report_path, 'w', encoding="utf-8") as report_file:
-        json.dump(structured_report, report_file, indent=4)
-    if logger.isEnabledFor(logging.DEBUG):
-        logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- Wrote entire Transfer Report: {entire_report_path}")
+        with open(entire_report_path, 'w', encoding="utf-8") as report_file:
+            json.dump(structured_report, report_file, indent=4)
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- Wrote entire Transfer Report: {entire_report_path}")
 
     # Write individual files for each target_name, preserving pfam_id structure
     for target_name, target_data in sequence_data.items():
@@ -2875,6 +2892,170 @@ def summarise_transfer(transfer_dict: dict) -> Counter:
                                 counts["go_computed" if donor_go[key] is not None else "go_without_data"] += 1
     return counts
 
+class FamilyReportWriter:
+    """Writes <output_dir>/<pfam_id>/<pfam_id>_report.json one target at a time, with the same text that
+    json.dump({"domain_id": pfam_id, "sequences": {target: data, ...}}, file, indent=4) gives for the whole family,
+    so that the family does not have to be held in memory at once. The file is opened at the first target."""
+
+    def __init__(self, output_dir: str):
+        self.output_dir = output_dir
+        self.pfam_id = None
+        self.file = None
+        self.targets = 0
+
+    def add(self, pfam_id: str, target_name: str, target_data) -> None:
+        if self.file is None:
+            self.pfam_id = pfam_id
+            os.makedirs(os.path.join(self.output_dir, pfam_id), exist_ok=True)
+            self.file = open(os.path.join(self.output_dir, pfam_id, pfam_id + "_report.json"), "w", encoding="utf-8")
+            self.file.write('{\n    "domain_id": ' + json.dumps(pfam_id) + ',\n    "sequences": {')
+        elif pfam_id != self.pfam_id:
+            raise ValueError(f"FamilyReportWriter: {pfam_id} added to the report of {self.pfam_id}")
+        # json.dumps escapes every newline inside strings, so each raw newline is the layout's, indented 2 levels
+        value = json.dumps(target_data, indent=4).replace("\n", "\n        ")
+        self.file.write(("," if self.targets else "") + "\n        " + json.dumps(target_name) + ": " + value)
+        self.targets += 1
+
+    def close(self) -> None:
+        if self.file is not None:
+            self.file.write(("\n    }" if self.targets else "}") + "\n}")
+            self.file.close()
+            self.file = None
+
+
+def _target_of_line(line: str) -> Optional[str]:
+    """The target a line of the hmmalign alignment belongs to (its sequence line or its #=GR line), as
+    extract_target_info_from_hmmalign names it; None for donor, header and other annotation lines."""
+    if "target/" not in line:
+        return None
+    if line.startswith("#=GR"):
+        parts = line.split()
+        return parts[1].split("target/")[0] if len(parts) > 1 else None
+    if line.startswith("#"):
+        return None
+    return line.split("target/")[0].strip()
+
+
+def target_groups(hmmalign_lines, chunk_intervals: int) -> list:
+    """Splits the alignment's targets, in the order they first appear, into groups of at most chunk_intervals hit
+    intervals (the "start-end" keys of extract_target_info_from_hmmalign). A target's intervals are never split: a
+    target with more than chunk_intervals forms a group of its own. Returns [{"targets": [names], "intervals": n}];
+    one group (or none, without targets) when chunk_intervals is 0 or the family has no more intervals than it."""
+    lines = hmmalign_lines.splitlines() if isinstance(hmmalign_lines, str) else (hmmalign_lines or [])
+    intervals = {}
+    for line in lines:
+        target_name = _target_of_line(line)
+        if target_name is None or line.startswith("#"):
+            continue
+        intervals.setdefault(target_name, set())
+        parts = line.split("target/")[1].strip().split()
+        if len(parts) >= 2 and "/" in parts[0]:
+            intervals[target_name].add(parts[0].split("/")[1])
+    total = sum(len(keys) for keys in intervals.values())
+    if not intervals:
+        return []
+    if chunk_intervals == 0 or total <= chunk_intervals:
+        return [{"targets": list(intervals), "intervals": total}]
+    groups = []
+    for target_name, keys in intervals.items():
+        if groups and groups[-1]["intervals"] + len(keys) <= chunk_intervals:
+            groups[-1]["targets"].append(target_name)
+            groups[-1]["intervals"] += len(keys)
+        else:
+            groups.append({"targets": [target_name], "intervals": len(keys)})
+    return groups
+
+
+def lines_for_targets(hmmalign_lines: list, targets: set) -> list:
+    """The alignment's lines without the other targets' lines: every header, donor and column annotation line, and
+    the sequence and #=GR lines of the given targets. The columns are unchanged, so each row is aligned as before."""
+    kept = []
+    for line in hmmalign_lines:
+        target_name = _target_of_line(line)
+        if target_name is None or target_name in targets:
+            kept.append(line)
+    return kept
+
+
+def transfer_target_group(
+    domain_logger: logging.Logger,
+    multi_logger: Callable,
+    hmmalign_lines: list,
+    annotations: dict,
+    good_eco_codes: list,
+    identity_detail: str,
+    min_donor_identity: float,
+    pfam_id: str,
+    conservations_filepath: str,
+    annotations_filepath: str,
+    output_dir: str,
+    resource_dir: str,
+    pfam_interpro_map_filepath: str,
+    extras_merged: bool,
+) -> dict:
+    """Transfers the family's annotations to the targets in hmmalign_lines (the whole alignment, or the lines of
+    one group of its targets with every donor line, lines_for_targets) and returns the improved transfer dictionary,
+    identity finalised, ready for write_reports."""
+    try:
+        annotations_mode = annotations != {"sequence_id": {}}
+        if not annotations_mode:
+            # CONSERVATIONS ONLY PATH
+            domain_logger.info("TRANSFER_ANNOTS --- MAIN --- No annotations file found - proceeding with conservations-only mode")
+            transfer_dict = setup_for_conservations_only(domain_logger, multi_logger, hmmalign_lines, pfam_id)
+        else:
+            # ANNOTATIONS + CONSERVATIONS PATH
+            domain_logger.debug("TRANSFER_ANNOTS --- MAIN --- Anno. + Cons. mode - Good ECO Codes to Filter by %s", good_eco_codes)
+            transfer_dict = find_and_map_annots(domain_logger, multi_logger, hmmalign_lines, annotations, good_eco_codes,
+                                                identity_detail=identity_detail,
+                                                min_donor_identity=min_donor_identity)
+        if annotations_mode:
+            # The annotations mode only keeps the intervals some donor annotation reaches, while the
+            # conservations-only mode keeps every interval in the alignment. Union of both, so that every
+            # domain hit gets a report: the intervals no annotation reaches keep their conservations, whether
+            # the family's donors come from its seed, from the extras or from both.
+            base_dict = setup_for_conservations_only(
+                domain_logger, multi_logger, hmmalign_lines, pfam_id)
+            if base_dict:
+                base_seqs = base_dict[pfam_id]["sequence_id"]
+                obtained = ((transfer_dict.get(pfam_id) or transfer_dict.get("DOMAIN") or {}).get("sequence_id")
+                            or {}) if transfer_dict else {}
+                reused = 0
+                for t_name, t_body in obtained.items():
+                    destination = base_seqs.setdefault(t_name, {"hit_intervals": {}})
+                    for iv_key, iv_dict in (t_body.get("hit_intervals") or {}).items():
+                        destination["hit_intervals"][iv_key] = iv_dict
+                        reused += 1
+                n_base = sum(len(v.get("hit_intervals") or {})
+                             for v in base_seqs.values())
+                domain_logger.info(
+                    "TRANSFER_ANNOTS --- MAIN --- %s: %d intervals in total, %d reached by an annotation "
+                    "(the others keep their conservations)", pfam_id, n_base, reused)
+                transfer_dict = base_dict
+
+        if transfer_dict and identity_detail != "off":
+            attach_closest_donors(transfer_dict, pfam_id,
+                                  closest_donors(domain_logger, multi_logger, hmmalign_lines, annotations))
+
+        if not transfer_dict:
+            domain_logger.info("TRANSFER_ANNOTS --- MAIN --- Transfer Dict was EMPTY")
+        else:
+            domain_logger.info("TRANSFER_ANNOTS --- MAIN --- Transfer Dict FILLED")
+
+    except (KeyError, IndexError, AttributeError) as e:
+        error_info = traceback.format_exc()
+        multi_logger("error", "TRANSFER_ANNOTS --- MAIN --- ERROR transferring annotations for Pfam ID %s: %s\n%s", pfam_id, e, error_info)
+        raise
+
+    improved_transfer_dict = cleanup_improve_transfer_dict(
+        domain_logger, multi_logger, transfer_dict,
+        pfam_id, hmmalign_lines, conservations_filepath,
+        annotations_filepath, output_dir, resource_dir, pfam_interpro_map_filepath,
+        merged_annotations=annotations if extras_merged else None
+        )
+    finalise_identity(improved_transfer_dict, identity_detail)
+    return improved_transfer_dict
+
+
 def main():
     """Main function, initializes this script"""
     started = time.monotonic()
@@ -2885,6 +3066,7 @@ def main():
     good_eco_codes = args.eco_codes
     identity_detail = getattr(args, "identity_detail", "summary")
     min_donor_identity = validate_min_donor_identity(getattr(args, "min_donor_identity", 0.0))
+    chunk_intervals = validate_chunk_intervals(getattr(args, "chunk_intervals", DEFAULT_CHUNK_INTERVALS))
     pfam_interpro_map_filepath = os.path.join(resource_dir, "mappings/interpro_pfam_accession_mapping.tsv")
     main_logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
     domain_logger, _ = get_logger(args.log, scope="domain", identifier=args.domain_accession, debug=getattr(args, "debug", False))
@@ -2984,67 +3166,42 @@ def main():
                 )
                 sys.exit(1)
 
-    try:
-        annotations_mode = annotations != {"sequence_id": {}}
-        if not annotations_mode:
-            # CONSERVATIONS ONLY PATH
-            domain_logger.info("TRANSFER_ANNOTS --- MAIN --- No annotations file found - proceeding with conservations-only mode")
-            transfer_dict = setup_for_conservations_only(domain_logger, multi_logger, hmmalign_lines, pfam_id)
-        else:
-            # ANNOTATIONS + CONSERVATIONS PATH
-            domain_logger.debug("TRANSFER_ANNOTS --- MAIN --- Anno. + Cons. mode - Good ECO Codes to Filter by %s", good_eco_codes)
-            transfer_dict = find_and_map_annots(domain_logger, multi_logger, hmmalign_lines, annotations, good_eco_codes,
-                                                identity_detail=identity_detail,
-                                                min_donor_identity=min_donor_identity)
-        if annotations_mode:
-            # The annotations mode only keeps the intervals some donor annotation reaches, while the
-            # conservations-only mode keeps every interval in the alignment. Union of both, so that every
-            # domain hit gets a report: the intervals no annotation reaches keep their conservations, whether
-            # the family's donors come from its seed, from the extras or from both.
-            base_dict = setup_for_conservations_only(
-                domain_logger, multi_logger, hmmalign_lines, pfam_id)
-            if base_dict:
-                base_seqs = base_dict[pfam_id]["sequence_id"]
-                obtained = ((transfer_dict.get(pfam_id) or transfer_dict.get("DOMAIN") or {}).get("sequence_id")
-                            or {}) if transfer_dict else {}
-                reused = 0
-                for t_name, t_body in obtained.items():
-                    destination = base_seqs.setdefault(t_name, {"hit_intervals": {}})
-                    for iv_key, iv_dict in (t_body.get("hit_intervals") or {}).items():
-                        destination["hit_intervals"][iv_key] = iv_dict
-                        reused += 1
-                n_base = sum(len(v.get("hit_intervals") or {})
-                             for v in base_seqs.values())
-                domain_logger.info(
-                    "TRANSFER_ANNOTS --- MAIN --- %s: %d intervals in total, %d reached by an annotation "
-                    "(the others keep their conservations)", pfam_id, n_base, reused)
-                transfer_dict = base_dict
+    groups = target_groups(hmmalign_lines, chunk_intervals)
+    if len(groups) <= 1:
+        # The whole family at once: no more hit intervals than chunk_intervals, or chunking off (0)
+        improved_transfer_dict = transfer_target_group(
+            domain_logger, multi_logger, hmmalign_lines, annotations, good_eco_codes, identity_detail,
+            min_donor_identity, pfam_id, conservations_filepath, annotations_filepath, output_dir, resource_dir,
+            pfam_interpro_map_filepath, extras_merged)
+        write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir)
+        counts = summarise_transfer(improved_transfer_dict)
+    else:
+        # A group of targets at a time, so that memory follows the largest group instead of the whole family;
+        # targets are independent, and the family report is written target by target with the same content
+        counts = Counter()
+        family_report = FamilyReportWriter(output_dir)
+        for number, group in enumerate(groups, start=1):
+            domain_logger.info("TRANSFER_ANNOTS --- MAIN --- %s: target group %d of %d (%d targets, %d intervals)",
+                               pfam_id, number, len(groups), len(group["targets"]), group["intervals"])
+            improved_transfer_dict = transfer_target_group(
+                domain_logger, multi_logger, lines_for_targets(hmmalign_lines, set(group["targets"])), annotations,
+                good_eco_codes, identity_detail, min_donor_identity, pfam_id, conservations_filepath,
+                annotations_filepath, output_dir, resource_dir, pfam_interpro_map_filepath, extras_merged)
+            group_body = (improved_transfer_dict.get("domain") or {}).get(pfam_id) or {}
+            if not group_body.get("sequence_id"):
+                # Every group has targets, so this cannot be a family without results: stop rather than leave a
+                # family report without this group's targets
+                multi_logger("error", "TRANSFER_ANNOTS --- MAIN --- %s: target group %d of %d gave no transfer "
+                             "dictionary; stopping without writing the rest of the family report",
+                             pfam_id, number, len(groups))
+                sys.exit(1)
+            write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir, family_report=family_report)
+            counts.update(summarise_transfer(improved_transfer_dict))
+            del improved_transfer_dict
+        family_report.close()
 
-        if transfer_dict and identity_detail != "off":
-            attach_closest_donors(transfer_dict, pfam_id,
-                                  closest_donors(domain_logger, multi_logger, hmmalign_lines, annotations))
-
-        if not transfer_dict:
-            domain_logger.info("TRANSFER_ANNOTS --- MAIN --- Transfer Dict was EMPTY")
-        else:
-            domain_logger.info("TRANSFER_ANNOTS --- MAIN --- Transfer Dict FILLED")
-
-    except (KeyError, IndexError, AttributeError) as e:
-        error_info = traceback.format_exc()
-        multi_logger("error", "TRANSFER_ANNOTS --- MAIN --- ERROR transferring annotations for Pfam ID %s: %s\n%s", pfam_id, e, error_info)
-        raise
-
-    improved_transfer_dict = cleanup_improve_transfer_dict(
-        domain_logger, multi_logger, transfer_dict,
-        pfam_id, hmmalign_lines, conservations_filepath,
-        annotations_filepath, output_dir, resource_dir, pfam_interpro_map_filepath,
-        merged_annotations=annotations if extras_merged else None
-        )
-    finalise_identity(improved_transfer_dict, identity_detail)
-    write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir)
 
     # One line per family in the default (INFO) log: what the transfer did, without the per-annotation trace
-    counts = summarise_transfer(improved_transfer_dict)
     multi_logger(
         "info",
         "TRANSFER_ANNOTS --- SUMMARY --- %s: %d targets, %d intervals; donors %d seed + %d extra; "

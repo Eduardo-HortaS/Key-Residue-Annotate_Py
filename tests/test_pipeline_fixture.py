@@ -79,9 +79,11 @@ eco_codes ={eco_codes}
 
 
 def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
-                            identity_detail: str = None, min_donor_identity=None, eco_codes=None) -> str:
+                            identity_detail: str = None, min_donor_identity=None, eco_codes=None,
+                            transfer_chunk_intervals=None) -> str:
     """Runs executor.py on the fixture inside run_dir and returns its output directory.
-    identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None."""
+    identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None.
+    transfer_chunk_intervals: written to the INI when given."""
     output_dir = os.path.join(run_dir, "out")
     resource_dir = os.path.join(run_dir, "resources")
     shutil.copytree(FIXTURE_RESOURCES, resource_dir)
@@ -108,6 +110,8 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
             f.write(f"identity_detail = {identity_detail}\n")
         if min_donor_identity is not None:
             f.write(f"min_donor_identity = {min_donor_identity}\n")
+        if transfer_chunk_intervals is not None:
+            f.write(f"transfer_chunk_intervals = {transfer_chunk_intervals}\n")
 
     result = subprocess.run([sys.executable, "executor.py", "-c", config_path], cwd=REPO_DIR,
                             env=RUN_ENV, capture_output=True, text=True, check=False)
@@ -117,7 +121,7 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
 
 def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
                             identity_detail: str = None, min_donor_identity=None, eco_codes=None,
-                            threads: int = 1) -> str:
+                            threads: int = 1, transfer_chunk_intervals=None) -> str:
     """Runs main.nf on the fixture inside run_dir and returns its --outdir.
     identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None.
     threads: --threads, which is also how many sequences MERGE_REPORTS and MAKE_VIEW_JSONS run at once."""
@@ -141,6 +145,8 @@ def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
         command += ["--min_donor_identity", str(min_donor_identity)]
     if eco_codes:
         command += ["--eco_codes", " ".join(eco_codes)]
+    if transfer_chunk_intervals is not None:
+        command += ["--transfer_chunk_intervals", str(transfer_chunk_intervals)]
     result = subprocess.run(command, cwd=run_dir, env=RUN_ENV, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
     return output_dir
@@ -252,6 +258,35 @@ def nextflow_output_dir_extra_donors(tmp_path_factory):
     if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
         pytest.skip("HMMER or Nextflow not found")
     return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow_extra_donors")), extra_donors=True)
+
+
+@pytest.fixture(scope="module")
+def executor_output_dir_chunks(tmp_path_factory):
+    """executor.py output on the fixture with extra donors, transferring one hit interval at a time"""
+    if not HMMER_AVAILABLE:
+        pytest.skip("HMMER not found")
+    return run_executor_on_fixture(str(tmp_path_factory.mktemp("executor_chunks")), extra_donors=True,
+                                   transfer_chunk_intervals=1)
+
+
+@pytest.fixture(scope="module")
+def nextflow_output_dir_chunks(tmp_path_factory):
+    """Nextflow pipeline output on the fixture with extra donors, transferring one hit interval at a time"""
+    if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
+        pytest.skip("HMMER or Nextflow not found")
+    return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow_chunks")), extra_donors=True,
+                                   transfer_chunk_intervals=1)
+
+
+def log_text(run_dir: str) -> str:
+    """Every .log file under run_dir (the executor's step logs, or the Nextflow tasks' logs in work/), joined"""
+    parts = []
+    for dirpath, _, filenames in os.walk(run_dir):
+        for filename in filenames:
+            if filename.endswith(".log"):
+                with open(os.path.join(dirpath, filename), encoding="utf-8", errors="replace") as f:
+                    parts.append(f.read())
+    return "\n".join(parts)
 
 
 @pytest.fixture(scope="module")
@@ -485,6 +520,38 @@ def test_parallel_merge_and_views_give_the_same_outputs(executor_output_dir, nex
                 commands.append(f.read())
     for step in ("MERGE_REPORTS", "MAKE_VIEW_JSONS"):
         assert any(f"run_per_sequence.sh {step} 4 " in c for c in commands), step
+
+
+def test_transfer_in_target_groups_gives_the_same_outputs(executor_output_dir_extra_donors,
+                                                         nextflow_output_dir_extra_donors,
+                                                         executor_output_dir_chunks, nextflow_output_dir_chunks):
+    """With transfer_chunk_intervals 1 every family with more than one hit is transferred a target at a time, and
+    every output (family reports included) equals the default run's, through both runners"""
+    for whole, grouped in ((executor_output_dir_extra_donors, executor_output_dir_chunks),
+                           (nextflow_output_dir_extra_donors, nextflow_output_dir_chunks)):
+        comparison = compare_outputs(whole, grouped)
+        assert comparison["different"] == []
+        assert comparison["only_nextflow"] == [] and comparison["only_executor"] == []
+        compared = {rel for _, rel in comparison["identical"]}
+        for family in ("PF01607", "PF02416"):  # the fixture's families with two targets
+            assert os.path.join(family, f"{family}_report.json") in compared
+        # the groups really were used, in both families
+        logs = log_text(os.path.dirname(grouped))
+        for family in ("PF01607", "PF02416"):
+            assert f"{family}: target group 2 of 2 (1 targets, 1 intervals)" in logs, family
+
+
+@pytest.mark.parametrize("bad_value", ["-1", "1.5", "x"])
+def test_executor_rejects_bad_transfer_chunk_intervals(tmp_path, bad_value):
+    with pytest.raises(AssertionError, match="Invalid transfer_chunk_intervals value"):
+        run_executor_on_fixture(str(tmp_path), transfer_chunk_intervals=bad_value)
+
+
+@pytest.mark.skipif(not NEXTFLOW_AVAILABLE, reason="Nextflow not found")
+@pytest.mark.parametrize("bad_value", ["1.5", "x"])
+def test_nextflow_rejects_bad_transfer_chunk_intervals(tmp_path, bad_value):
+    with pytest.raises(AssertionError, match="--transfer_chunk_intervals must be a whole number"):
+        run_nextflow_on_fixture(str(tmp_path), transfer_chunk_intervals=bad_value)
 
 
 def test_nextflow_reproduces_executor_with_extra_donors(executor_output_dir_extra_donors, nextflow_output_dir_extra_donors):
