@@ -75,6 +75,8 @@ nextflow run main.nf -profile conda \
 
 Instead of running InterProScan, precomputed results can be given with `--iprscan_precomputed <dir>` (one `<sequence>/iprscan.tsv` per sequence, sequence names with `|` replaced by `-`), or InterProScan can be skipped with `--skip_iprscan true` (no GO comparison is made then). Other parameters: `--eco_codes` (transfer only donor annotations with these evidence codes, space-separated and written with their prefix, e.g. `--eco_codes "ECO:0000269 ECO:0000314"`; recorded in `pipeline_info/kra_settings.json`), `--bit_cutoffs` (gathering, trusted or noise), `--trim`, `--nucleotide` and `--extra_donors` (below).
 
+`--threads` (default 11, capped by `--max_cpus`) is also how many sequences the last two steps, MERGE_REPORTS and MAKE_VIEW_JSONS, process at once, as `threads` does for executor.py. Each sequence in flight can take up to about 2 GB of memory on large proteomes with extra donors, so on a machine with little memory, lower `--threads`.
+
 ### Extra donors
 
 By default, annotations come only from the Swiss-Prot proteins in each domain's seed alignment. With `extra_donors = true` in the INI file (`--extra-donors` for executor.py, `--extra_donors` for Nextflow), Swiss-Prot reviewed proteins that carry the domain but are not in its seed are also used as donors, from each domain's `extra_donors.fasta` and `extra_donors.json` in resource_dir. This finds more annotations at a cost in precision. Every transferred annotation records which kind of donor supported it (`provenance`: seed, non_seed), and the PF*_ranges.json files carry a seed-only index (`annotations_seed`), so results can be filtered afterwards; annotations supported by both kinds of donor are the most reliable.
