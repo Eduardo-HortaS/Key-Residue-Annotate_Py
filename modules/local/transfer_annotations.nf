@@ -31,6 +31,14 @@ process TRANSFER_ANNOTATIONS {
     """
     mkdir -p logs
 
+    # The staged family folder is a link into PREPARE_FASTA's task folder. Make it a real folder of hard links to the
+    # same files (a copy where hard links cannot be made), so that link mode publishes real files.
+    if [ -L "${domain_dir}" ]; then
+        target=\$(readlink -f "${domain_dir}")
+        cp -al "\$target" "${domain_dir}.real" 2>/dev/null || { rm -rf "${domain_dir}.real"; cp -a "\$target" "${domain_dir}.real"; }
+        rm "${domain_dir}" && mv "${domain_dir}.real" "${domain_dir}"
+    fi
+
     # transfer_annotations.py reads each target's GO terms from
     # <output-dir>/<sequence>/iprscan.tsv, which executor.py has run_iprscan.py create.
     # Link those files in for this domain's targets.

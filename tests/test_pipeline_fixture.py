@@ -121,10 +121,11 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
 
 def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
                             identity_detail: str = None, min_donor_identity=None, eco_codes=None,
-                            threads: int = 1, transfer_chunk_intervals=None) -> str:
+                            threads: int = 1, transfer_chunk_intervals=None, publish_dir_mode: str = None) -> str:
     """Runs main.nf on the fixture inside run_dir and returns its --outdir.
     identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None.
-    threads: --threads, which is also how many sequences MERGE_REPORTS and MAKE_VIEW_JSONS run at once."""
+    threads: --threads, which is also how many sequences MERGE_REPORTS and MAKE_VIEW_JSONS run at once.
+    publish_dir_mode: --publish_dir_mode, or None for the default (copy)."""
     output_dir = os.path.join(run_dir, "results")
     resource_dir = os.path.join(run_dir, "resources")
     shutil.copytree(FIXTURE_RESOURCES, resource_dir)
@@ -147,6 +148,8 @@ def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
         command += ["--eco_codes", " ".join(eco_codes)]
     if transfer_chunk_intervals is not None:
         command += ["--transfer_chunk_intervals", str(transfer_chunk_intervals)]
+    if publish_dir_mode:
+        command += ["--publish_dir_mode", publish_dir_mode]
     result = subprocess.run(command, cwd=run_dir, env=RUN_ENV, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
     return output_dir
@@ -276,6 +279,15 @@ def nextflow_output_dir_chunks(tmp_path_factory):
         pytest.skip("HMMER or Nextflow not found")
     return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow_chunks")), extra_donors=True,
                                    transfer_chunk_intervals=1)
+
+
+@pytest.fixture(scope="module")
+def nextflow_output_dir_link(tmp_path_factory):
+    """Nextflow pipeline output on the fixture with extra donors, published with --publish_dir_mode link"""
+    if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
+        pytest.skip("HMMER or Nextflow not found")
+    return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow_link")), extra_donors=True,
+                                   publish_dir_mode="link")
 
 
 def log_text(run_dir: str) -> str:
@@ -559,6 +571,24 @@ def test_no_whole_family_report_in_any_output(executor_output_dir, nextflow_outp
                     assert ("domain", os.path.join(domain, name)) in files, (out, domain, name)
                 assert ("sequence", os.path.join(sequence.replace("|", "-"), f"{domain}_report.json")) in files, \
                     (out, sequence, domain)
+
+
+def test_link_mode_publishes_real_files_that_outlive_work(nextflow_output_dir_extra_donors, nextflow_output_dir_link):
+    """With --publish_dir_mode link, out/ holds real folders and files, each file hard-linked to its work copy (two or
+    more links), never a symlink into work/; the outputs equal copy mode's, and still do once work/ is deleted"""
+    comparison = compare_outputs(nextflow_output_dir_extra_donors, nextflow_output_dir_link)
+    assert comparison["different"] == []
+    assert comparison["only_executor"] == [] and comparison["only_nextflow"] == []
+    assert len(comparison["identical"]) > 40
+    for dirpath, dirnames, filenames in os.walk(nextflow_output_dir_link):
+        for name in dirnames + filenames:
+            assert not os.path.islink(os.path.join(dirpath, name)), os.path.join(dirpath, name)
+    for (kind, rel), path in output_files(nextflow_output_dir_link).items():  # pipeline_info/ is left out
+        assert os.stat(path).st_nlink >= 2, rel
+    shutil.rmtree(os.path.join(os.path.dirname(nextflow_output_dir_link), "work"))
+    after = compare_outputs(nextflow_output_dir_extra_donors, nextflow_output_dir_link)
+    assert after["different"] == [] and after["only_executor"] == [] and after["only_nextflow"] == []
+    assert sorted(after["identical"]) == sorted(comparison["identical"])
 
 
 @pytest.mark.parametrize("bad_value", ["-1", "1.5", "x"])
