@@ -36,6 +36,7 @@ from configparser import ConfigParser
 from joblib import Parallel, delayed
 from utils import (get_logger, IDENTITY_LEVELS, validate_min_donor_identity, write_kra_settings, DEFAULT_CHUNK_INTERVALS,
                    validate_chunk_intervals)
+from make_run_summary import write_run_summary
 
 def load_config(config_file=None):
     """Load configuration from INI file"""
@@ -669,6 +670,13 @@ def main():
                 ])
                 view_sequences.append(subdir)
         run_per_sequence_step("MAKE_VIEW_JSONS.PY", make_view_jsons_tasks, view_sequences, threads, logger)
+        # Every sequence's view_summary.json joined into the run's run_summary.json
+        try:
+            write_run_summary(output_dir, view_sequences, os.path.join(output_dir, "run_summary.json"))
+        except (OSError, ValueError) as e:
+            logger.error("EXECUTOR --- RUN_SUMMARY --- %s", e)
+            sys.exit(1)
+        logger.info("EXECUTOR --- RUN_SUMMARY --- Wrote run_summary.json for %d sequence folders", len(view_sequences))
         with open(make_view_jsons_done, "w", encoding="utf-8") as f:
             f.write("")
         logger.info("EXECUTOR --- MAKE_VIEW_JSONS.PY --- Executed.")

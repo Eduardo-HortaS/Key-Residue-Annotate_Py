@@ -336,6 +336,32 @@ def test_executor_pipeline_info_holds_only_settings(runs, level):
     assert os.listdir(os.path.join(runs("executor", "off", level), "pipeline_info")) == ["kra_settings.json"]
 
 
+@pytest.mark.parametrize("level", ["off", "full"])
+def test_run_summary_closest_identity_follows_level(runs, level):
+    """Each hit's closest_identity in run_summary.json is the view's donor_identity closest identity, and null when
+    identity detail is off (no donor_identity at all)"""
+    out = runs("executor", "on", level)
+    with open(os.path.join(out, "run_summary.json"), encoding="utf-8") as f:
+        proteins = json.load(f)["proteins"]
+    checked = 0
+    for folder, protein in proteins.items():
+        for pfam, family in protein["families"].items():
+            with open(os.path.join(out, folder, f"{pfam}_ranges.json"), encoding="utf-8") as f:
+                intervals = json.load(f)["domain"][pfam]
+            for key, hit in family["hits"].items():
+                data = intervals[key]["data"]
+                if level == "off":
+                    assert "donor_identity" not in data and hit["closest_identity"] is None
+                else:
+                    closest = data["donor_identity"]["closest"]
+                    assert hit["closest_identity"] == (closest["identity"] if closest else None)
+                checked += 1
+    assert checked >= 8
+    if level == "full":
+        assert any(h["closest_identity"] is not None
+                   for p in proteins.values() for fam in p["families"].values() for h in fam["hits"].values())
+
+
 @pytest.mark.parametrize("arm", ["off", "on"])
 @pytest.mark.parametrize("level", ["off", "full"])
 def test_nextflow_reproduces_executor(runs, arm, level):
