@@ -329,6 +329,13 @@ def test_settings_file(runs, path, level):
         assert json.load(f) == kra_settings(level)
 
 
+@pytest.mark.parametrize("level", ["summary", "full"])
+def test_executor_pipeline_info_holds_only_settings(runs, level):
+    """pipeline_info/ is not a sequence folder: the executor writes only kra_settings.json there, as Nextflow does
+    (its merge and view steps once took it for a sequence and left an aggregated_report.json in it)"""
+    assert os.listdir(os.path.join(runs("executor", "off", level), "pipeline_info")) == ["kra_settings.json"]
+
+
 @pytest.mark.parametrize("arm", ["off", "on"])
 @pytest.mark.parametrize("level", ["off", "full"])
 def test_nextflow_reproduces_executor(runs, arm, level):
