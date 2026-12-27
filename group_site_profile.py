@@ -25,8 +25,12 @@ writes into it.
 
 Inputs
   --kra-out   a KRA output folder (the Nextflow --outdir or the executor's output): one <PF>/ folder per family with
-              <PF>_report.json and <PF>_hmmalign.sth. Every member of a family is aligned in the same hmmalign call,
-              so alignment columns are shared within one run (not between runs).
+              <PF>_hmmalign.sth, and each member's per-target report <sequence>/<PF>_report.json (<sequence> is the
+              sequence_id with '|' as '-'), under sequences/ in the Nextflow layout and at the top in the executor's.
+              The members of a family are its alignment's target rows; their reports are read one at a time, in
+              sequence_id order (sorted), so memory follows one member, not the family. A whole-family report
+              <PF>/<PF>_report.json, if present, is not read. Every member of a family is aligned in the same hmmalign
+              call, so alignment columns are shared within one run (not between runs).
   --groups    TSV with columns sequence_id and group; sequence_id exactly as in the FASTA header KRA was given.
               Every sequence of the run must be in exactly one group.
 
@@ -37,6 +41,10 @@ States, per (family, alignment column, annotation key) unit and member (names fo
   gap              the member has the domain but no residue at the column
   no_domain        no hit interval of the family in the member
 A member with several intervals of a family counts once, by priority match > miss > not_transferred > gap.
+
+Where members disagree, the first member in sequence_id order decides: the representative donor of an evidence code
+whose largest count ties, and the unit's annotation type and donor residue when they tie. Earlier versions read the
+whole-family report in its own order, so their profiles may differ from today's only there.
 
 Views: "all" uses every entry; "seed" uses only entries a seed donor supports (provenance.seed hit or miss), as the
 annotations_seed index of make_view_jsons.py. Other entries count as not_transferred in the seed view.
@@ -178,21 +186,44 @@ def seed_state(entry):
     return None
 
 
-def profile_family(report_path, sth_path, groups):
+def sequence_root(kra_out):
+    """Folder holding the per-target <sequence>/ folders: sequences/ in the Nextflow layout, else the output itself"""
+    nextflow = os.path.join(kra_out, "sequences")
+    return nextflow if os.path.isdir(nextflow) else kra_out
+
+
+def target_reports(kra_out, family, sids):
+    """(sequence_id, family data) of each member's per-target report, one file at a time, in sorted sequence_id order.
+    An empty target's report holds {"annotations": "None"}, which has no hit_intervals, as an empty target in the
+    whole-family report."""
+    root = sequence_root(kra_out)
+    for sid in sorted(sids):
+        path = os.path.join(root, sid.replace("|", "-"), f"{family}_report.json")
+        if not os.path.isfile(path):
+            sys.exit(f"group_site_profile: no per-target report {path} for {sid}, a member of {family}")
+        with open(path, encoding="utf-8") as f:
+            report = json.load(f)
+        if report.get("sequence_id") != sid:
+            sys.exit(f"group_site_profile: {path} names sequence {report.get('sequence_id')!r}, expected {sid!r}")
+        data = (report.get("domain") or {}).get(family)
+        if not isinstance(data, dict):
+            sys.exit(f"group_site_profile: {path} has no {family} data")
+        yield sid, data
+
+
+def profile_family(kra_out, family, sth_path, groups):
     """Units of one family: {(column, annotation key): {'annot_residues': Counter, 'type': str,
     'members': {view: {sequence_id: (state, interval, position, residue)}}}}, plus the member rows found."""
-    with open(report_path, encoding="utf-8") as f:
-        report = json.load(f)
     rows, rf = read_stockholm(sth_path)
-    sequences = report.get("sequences") or {}
-    unknown = sorted((set(sequences) | {s for s, _ in rows}) - set(groups))
+    members = {s for s, _ in rows}
+    unknown = sorted(members - set(groups))
     if unknown:
-        sys.exit(f"group_site_profile: {len(unknown)} sequences of {report_path} are not in the groups file, e.g. {unknown[:3]}")
+        sys.exit(f"group_site_profile: {len(unknown)} sequences of {sth_path} are not in the groups file, e.g. {unknown[:3]}")
 
     # entries[(col, aid)][sid] = list of (interval, position, state_all, state_seed, target_residue)
     entries = defaultdict(lambda: defaultdict(list))
     unit_meta = {}
-    for sid, sv in sequences.items():
+    for sid, sv in target_reports(kra_out, family, members):
         for interval, data in (sv.get("hit_intervals") or {}).items():
             if (sid, interval) not in rows:
                 sys.exit(f"group_site_profile: no alignment row for {sid} {interval} in {sth_path}")
@@ -370,14 +401,12 @@ def main(argv=None):
         sys.exit(f"group_site_profile: {args.output_dir} exists; give a new folder")
     groups = read_groups(args.groups)
     families = sorted(d for d in os.listdir(args.kra_out)
-                      if os.path.isfile(os.path.join(args.kra_out, d, f"{d}_report.json"))
-                      and os.path.isfile(os.path.join(args.kra_out, d, f"{d}_hmmalign.sth")))
+                      if os.path.isfile(os.path.join(args.kra_out, d, f"{d}_hmmalign.sth")))
     if not families:
-        sys.exit(f"group_site_profile: no <PF>/<PF>_report.json with <PF>_hmmalign.sth under {args.kra_out}")
+        sys.exit(f"group_site_profile: no <PF>/<PF>_hmmalign.sth under {args.kra_out}")
     all_units, all_members, fam_domain, fam_display = [], [], {}, {}
     for fam in families:
-        units, rf = profile_family(os.path.join(args.kra_out, fam, f"{fam}_report.json"),
-                                   os.path.join(args.kra_out, fam, f"{fam}_hmmalign.sth"), groups)
+        units, rf = profile_family(args.kra_out, fam, os.path.join(args.kra_out, fam, f"{fam}_hmmalign.sth"), groups)
         rows, _ = read_stockholm(os.path.join(args.kra_out, fam, f"{fam}_hmmalign.sth"))
         fam_domain[fam] = {s for s, _ in rows}
         by_group = defaultdict(list)

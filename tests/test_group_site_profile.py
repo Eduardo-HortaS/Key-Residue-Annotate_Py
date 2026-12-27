@@ -1,4 +1,6 @@
-"""Tests for group_site_profile.py on a small synthetic KRA output (one family, five members, two groups)."""
+"""Tests for group_site_profile.py on a small synthetic KRA output (one family, five members, two groups), in both
+output layouts: executor.py's (<out>/<sequence>/) and the Nextflow pipeline's (<out>/sequences/<sequence>/). The output
+holds only per-target reports, no whole-family report."""
 import csv
 import json
 import os
@@ -33,15 +35,37 @@ def interval(positions, t2a):
             "position_conversion": {"target_to_aln": t2a, "aln_to_target": {}}}
 
 
-@pytest.fixture
-def kra_out(tmp_path):
-    fam = tmp_path / "out" / "PFTEST"
-    fam.mkdir(parents=True)
-    with open(fam / "PFTEST_hmmalign.sth", "w") as f:
+def write_alignment(path, rows):
+    with open(path, "w") as f:
         f.write("# STOCKHOLM 1.0\n\n")
-        for name, seq in STO_ROWS.items():
+        for name, seq in rows.items():
             f.write(f"{name:40s} {seq}\n")
         f.write(f"{'#=GC RF':40s} {RF}\n//\n")
+
+
+def sequence_root(kra_out):
+    out = kra_out / "out"
+    return out / "sequences" if (out / "sequences").is_dir() else out
+
+
+def target_report(kra_out, sid):
+    """Path of one member's per-target report, in whichever layout the fixture made"""
+    return sequence_root(kra_out) / sid.replace("|", "-") / "PFTEST_report.json"
+
+
+def edit_target(kra_out, sid, change):
+    """Loads a member's per-target report, applies change(data) to its family data, writes it back"""
+    path = target_report(kra_out, sid)
+    data = json.load(open(path))
+    change(data["domain"]["PFTEST"])
+    json.dump(data, open(path, "w"))
+
+
+@pytest.fixture(params=["executor", "nextflow"])
+def kra_out(tmp_path, request):
+    fam = tmp_path / "out" / "PFTEST"
+    fam.mkdir(parents=True)
+    write_alignment(fam / "PFTEST_hmmalign.sth", STO_ROWS)
     report = {"domain_id": "PFTEST", "sequences": {
         "db|S1|S1": {"hit_intervals": {"1-5": interval(
             {"2": {"ACT_SITE": entry(True, "D", "D", seed_hit=True)},
@@ -54,8 +78,12 @@ def kra_out(tmp_path):
         "db|S4|S4": {"hit_intervals": {"1-4": interval(
             {"3": {"MOD_RES | K": entry(True, "K", "K")}}, {"3": "4"})}},
     }}
-    with open(fam / "PFTEST_report.json", "w") as f:
-        json.dump(report, f)
+    root = tmp_path / "out" / "sequences" if request.param == "nextflow" else tmp_path / "out"
+    for sid, data in report["sequences"].items():
+        folder = root / sid.replace("|", "-")
+        folder.mkdir(parents=True)
+        with open(folder / "PFTEST_report.json", "w") as f:
+            json.dump({"sequence_id": sid, "domain": {"PFTEST": data}}, f, indent=4)
     groups = tmp_path / "groups.tsv"
     groups.write_text("sequence_id\tgroup\ndb|S1|S1\tA\ndb|S2|S2\tA\ndb|S3|S3\tB\ndb|S4|S4\tB\ndb|S5|S5\tB\n")
     return tmp_path
@@ -129,10 +157,8 @@ def test_refuses_existing_output_and_unknown_members(kra_out):
 
 
 def test_report_residue_must_match_alignment(kra_out):
-    path = kra_out / "out" / "PFTEST" / "PFTEST_report.json"
-    r = json.load(open(path))
-    r["sequences"]["db|S1|S1"]["hit_intervals"]["1-5"]["position_conversion"]["target_to_aln"]["2"] = "0"
-    json.dump(r, open(path, "w"))
+    edit_target(kra_out, "db|S1|S1", lambda d: d["hit_intervals"]["1-5"]["position_conversion"]["target_to_aln"]
+                .__setitem__("2", "0"))
     with pytest.raises(SystemExit):
         run(kra_out)
 
@@ -144,14 +170,12 @@ def test_fisher_and_bh():
 
 
 def test_display_fields(kra_out):
-    path = kra_out / "out" / "PFTEST" / "PFTEST_report.json"
-    r = json.load(open(path))
-    e = r["sequences"]["db|S1|S1"]["hit_intervals"]["1-5"]["annotations"]["positions"]["2"]["ACT_SITE"]
-    e["evidence"] = {"ECO:0000269|PubMed:1": {"rep_primary_accession": "P1", "rep_mnemo_name": "D1_X", "count": 3},
-                     "ECO:0000250": {"rep_primary_accession": "P2", "count": 1}}
-    e2 = r["sequences"]["db|S3|S3"]["hit_intervals"]["3-7"]["annotations"]["positions"]["4"]["ACT_SITE"]
-    e2["evidence"] = {"ECO:0000250": {"rep_primary_accession": "P9", "count": 5}}
-    json.dump(r, open(path, "w"))
+    edit_target(kra_out, "db|S1|S1", lambda d: d["hit_intervals"]["1-5"]["annotations"]["positions"]["2"]["ACT_SITE"]
+                .__setitem__("evidence", {"ECO:0000269|PubMed:1": {"rep_primary_accession": "P1", "rep_mnemo_name": "D1_X",
+                                                                   "count": 3},
+                                          "ECO:0000250": {"rep_primary_accession": "P2", "count": 1}}))
+    edit_target(kra_out, "db|S3|S3", lambda d: d["hit_intervals"]["3-7"]["annotations"]["positions"]["4"]["ACT_SITE"]
+                .__setitem__("evidence", {"ECO:0000250": {"rep_primary_accession": "P9", "count": 5}}))
     out = run(kra_out)
     p = json.load(open(out / "profile.json"))
     fam = p["families"]["PFTEST"]
@@ -181,3 +205,62 @@ def test_group_consensus_differs(kra_out):
     import shutil; shutil.rmtree(kra_out / "profile")
     p = json.load(open(run(kra_out) / "profile.json"))
     assert p["families"]["PFTEST"]["group_consensus"]["A"] == "MNARE"
+
+
+def files_of(folder):
+    return {name: open(os.path.join(folder, name), "rb").read() for name in sorted(os.listdir(folder))}
+
+
+def test_whole_family_report_is_not_read(kra_out):
+    """A whole-family report, even an unreadable one, changes nothing: only the per-target reports are read"""
+    first = files_of(run(kra_out))
+    (kra_out / "out" / "PFTEST" / "PFTEST_report.json").write_text("not json")
+    gsp.main(["--kra-out", str(kra_out / "out"), "--groups", str(kra_out / "groups.tsv"),
+              "--output-dir", str(kra_out / "p2"), "--min-n", "1"])
+    assert files_of(kra_out / "p2") == first   # same --kra-out, so profile.json is equal too
+
+
+def test_empty_target_counts_as_without_entries(kra_out):
+    """An empty target's per-target report holds {"annotations": "None"}: its residues count as not_transferred or gap"""
+    path = target_report(kra_out, "db|S4|S4")
+    json.dump({"sequence_id": "db|S4|S4", "domain": {"PFTEST": {"annotations": "None"}}}, open(path, "w"))
+    m = read(run(kra_out) / "members.tsv")
+    assert states(m, "all", 5, "MOD_RES | K")["db|S4|S4"] == "not_transferred"   # K there, no entry any more
+    assert states(m, "all", 2, "ACT_SITE")["db|S4|S4"] == "gap"
+
+
+def test_missing_target_report_is_refused(kra_out):
+    os.remove(target_report(kra_out, "db|S2|S2"))
+    with pytest.raises(SystemExit, match="no per-target report"):
+        run(kra_out)
+
+
+def test_target_report_of_another_sequence_is_refused(kra_out):
+    path = target_report(kra_out, "db|S1|S1")
+    data = json.load(open(path))
+    data["sequence_id"] = "db|S2|S2"
+    json.dump(data, open(path, "w"))
+    with pytest.raises(SystemExit, match="names sequence"):
+        run(kra_out)
+
+
+def test_target_report_without_the_family_is_refused(kra_out):
+    path = target_report(kra_out, "db|S1|S1")
+    data = json.load(open(path))
+    data["domain"] = {"PFOTHER": data["domain"]["PFTEST"]}
+    json.dump(data, open(path, "w"))
+    with pytest.raises(SystemExit, match="has no PFTEST"):
+        run(kra_out)
+
+
+def test_ties_follow_sequence_name_order(kra_out):
+    """Evidence counts that tie keep the donor of the first member in sequence name order, whatever the order of the
+    alignment rows (here S3's row comes before S1's)"""
+    rows = dict(reversed(list(STO_ROWS.items())))
+    write_alignment(kra_out / "out" / "PFTEST" / "PFTEST_hmmalign.sth", rows)
+    for sid, interval, pos, donor in (("db|S3|S3", "3-7", "4", "DONOR_OF_S3"), ("db|S1|S1", "1-5", "2", "DONOR_OF_S1")):
+        edit_target(kra_out, sid, lambda d, i=interval, p=pos, n=donor: d["hit_intervals"][i]["annotations"]["positions"][p]
+                    ["ACT_SITE"].__setitem__("evidence", {"ECO:0000269|PubMed:1": {"rep_mnemo_name": n, "count": 2}}))
+    p = json.load(open(run(kra_out) / "profile.json"))
+    unit = [x for x in p["units"] if x["view"] == "all" and x["annotation"] == "ACT_SITE"][0]
+    assert unit["evidence"] == {"ECO:0000269|PubMed:1": {"count": 2, "donor": "DONOR_OF_S1"}}
