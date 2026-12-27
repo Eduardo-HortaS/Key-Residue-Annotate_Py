@@ -501,51 +501,56 @@ def find_and_map_annots(
         multi_logger("error", "TRANSFER_ANNOTS --- FIND_AND_MAP --- No target sequences found in hmmalign lines!")
         return transfer_dict
 
+    # Each annotated donor's alignment lines, split on '/', in alignment order, from one pass over the alignment
+    # (scanning every line once per donor cost about 10 CPU s per target group in PF00069)
+    donor_lines = {}
+    for line in hmmalign_lines:
+        if line.startswith("#") or 'target/' in line:
+            continue
+        splitted = line.split('/')
+        if splitted[0] in annotations:
+            donor_lines.setdefault(splitted[0], []).append(splitted)
+
     for entry_mnemo_name, entry_annotations in annotations.items():
-        for line in hmmalign_lines:
-            if line.startswith("#") or 'target/' in line:
-                continue
-            splitted = line.split('/')
-            entry_mnemo_name_in_line = splitted[0]
-            if entry_mnemo_name == entry_mnemo_name_in_line:
-                entry_accession = next((annotation.get("entry") for position, position_annotations in entry_annotations.items()
-                                        if position != "0" and isinstance(position_annotations, list)
-                                        for annotation in position_annotations
-                                        if isinstance(annotation, dict) and annotation.get("entry")), None)
-                offset_start = int(splitted[1].split('-')[0])
-                offset_end = int(splitted[1].split('-')[1].split()[0])
-                annot_sequence = splitted[1].split()[1]
-                for target_name, target_per_interval in target_info.items():
-                    if same_protein(target_name, entry_mnemo_name, entry_accession):
-                        continue
-                    for target_hit_interval, target_info_list in target_per_interval.items():
-                        for target_hit_start, target_hit_end, target_hit_sequence in target_info_list:
-                            computed_identity = (alignment_identity(target_hit_sequence, annot_sequence)
-                                                 if (identity_detail != "off" or min_donor_identity > 0.0) else None)
-                            if min_donor_identity > 0.0 and (
-                                    computed_identity is None or computed_identity < min_donor_identity):
-                                continue
-                            donor_identity = computed_identity if identity_detail != "off" else None
-                            entry_annotations_copy = copy.deepcopy(entry_annotations)
-                            map_and_filter_annot_pos(
-                                logger=logger,
-                                multi_logger=multi_logger,
-                                good_eco_codes=good_eco_codes,
-                                target_sequence=target_hit_sequence,
-                                target_name=target_name,
-                                target_hit_start=target_hit_start,
-                                target_hit_end=target_hit_end,
-                                offset_start=offset_start,
-                                offset_end=offset_end,
-                                annot_sequence=annot_sequence,
-                                entry_mnemo_name=entry_mnemo_name,
-                                entry_annotations=entry_annotations_copy,
-                                transfer_dict=transfer_dict,
-                                processed_annotations=processed_annotations,
-                                donor_identity=donor_identity
-                            )
-                            if logger.isEnabledFor(logging.DEBUG):
-                                logger.debug(f"TRANSFER_ANNOTS --- FIND_AND_MAP --- Mapped, filtered and possibly added to transfer_dict: target {target_name} and annotated {entry_mnemo_name} at target hit interval {target_hit_interval}")
+        for splitted in donor_lines.get(entry_mnemo_name, ()):
+            entry_accession = next((annotation.get("entry") for position, position_annotations in entry_annotations.items()
+                                    if position != "0" and isinstance(position_annotations, list)
+                                    for annotation in position_annotations
+                                    if isinstance(annotation, dict) and annotation.get("entry")), None)
+            offset_start = int(splitted[1].split('-')[0])
+            offset_end = int(splitted[1].split('-')[1].split()[0])
+            annot_sequence = splitted[1].split()[1]
+            for target_name, target_per_interval in target_info.items():
+                if same_protein(target_name, entry_mnemo_name, entry_accession):
+                    continue
+                for target_hit_interval, target_info_list in target_per_interval.items():
+                    for target_hit_start, target_hit_end, target_hit_sequence in target_info_list:
+                        computed_identity = (alignment_identity(target_hit_sequence, annot_sequence)
+                                             if (identity_detail != "off" or min_donor_identity > 0.0) else None)
+                        if min_donor_identity > 0.0 and (
+                                computed_identity is None or computed_identity < min_donor_identity):
+                            continue
+                        donor_identity = computed_identity if identity_detail != "off" else None
+                        entry_annotations_copy = copy.deepcopy(entry_annotations)
+                        map_and_filter_annot_pos(
+                            logger=logger,
+                            multi_logger=multi_logger,
+                            good_eco_codes=good_eco_codes,
+                            target_sequence=target_hit_sequence,
+                            target_name=target_name,
+                            target_hit_start=target_hit_start,
+                            target_hit_end=target_hit_end,
+                            offset_start=offset_start,
+                            offset_end=offset_end,
+                            annot_sequence=annot_sequence,
+                            entry_mnemo_name=entry_mnemo_name,
+                            entry_annotations=entry_annotations_copy,
+                            transfer_dict=transfer_dict,
+                            processed_annotations=processed_annotations,
+                            donor_identity=donor_identity
+                        )
+                        if logger.isEnabledFor(logging.DEBUG):
+                            logger.debug(f"TRANSFER_ANNOTS --- FIND_AND_MAP --- Mapped, filtered and possibly added to transfer_dict: target {target_name} and annotated {entry_mnemo_name} at target hit interval {target_hit_interval}")
     return transfer_dict
 
 def closest_donors(logger: logging.Logger, multi_logger: Callable, hmmalign_lines: list, annotations: dict) -> dict:
