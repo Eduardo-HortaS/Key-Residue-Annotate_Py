@@ -33,9 +33,11 @@ Functions:
 2. transform_to_ranges: Converts position-based annotations to range-based format
 3. aggregate_range_positions: Combines annotation data for continuous ranges
 4. write_range_views: Outputs domain-specific JSONs for Nightingale visualization
+5. summarise_views: Counts what the views hold, for view_summary.json
 
 Input: aggregated_report.json containing position-based annotation data
-Output: Domain-specific *_ranges.json files for Nightingale visualization
+Output: Domain-specific *_ranges.json files for Nightingale visualization, and view_summary.json with their counts
+(make_run_summary.py joins every sequence's into the run's run_summary.json)
 """
 
 
@@ -47,6 +49,10 @@ import argparse
 from collections import defaultdict
 from typing import Tuple, Dict, Callable
 from utils import convert_lists_to_original_types, convert_sets_and_tuples_to_lists, convert_defaultdict_to_dict, get_logger, get_multi_logger
+
+# view_summary.json and run_summary.json format version: raise it when their keys or meaning change
+SUMMARY_VERSION = 1
+VIEW_SUMMARY = "view_summary.json"
 
 def parse_arguments():
     """Parse command line arguments."""
@@ -303,9 +309,10 @@ def process_sequence_report(report_path: str, sequence_id: str, logger: logging.
 
     return transformed
 
-def write_range_views(transformed_data: Dict, sequence_dir: str, clean_sequence_id: str, logger: logging.Logger, multi_logger: Callable) -> None:
-    """Write range-based views to files."""
+def write_range_views(transformed_data: Dict, sequence_dir: str, clean_sequence_id: str, logger: logging.Logger, multi_logger: Callable) -> Dict:
+    """Write range-based views to files; returns {domain_id: (the view as written, its size in bytes)}."""
 
+    written = {}
     try:
         logger.info("MAKE VIEW - Writing range views for sequence %s", clean_sequence_id)
         for domain_id in transformed_data["domain"]:
@@ -320,11 +327,94 @@ def write_range_views(transformed_data: Dict, sequence_dir: str, clean_sequence_
             cleaned_domain_data = convert_sets_and_tuples_to_lists(domain_data)
             with open(output_path, 'w', encoding='utf-8') as f:
                 json.dump(cleaned_domain_data, f, indent=2)
+            written[domain_id] = (cleaned_domain_data, os.path.getsize(output_path))
             logger.info("MAKE VIEW - Successfully wrote range view for %s - %s", clean_sequence_id, domain_id)
 
     except (PermissionError, OSError) as e:
         multi_logger("error", "MAKE VIEW - Failed to write range view for %s: %s", clean_sequence_id, e)
         raise
+    return written
+
+def _annotation_type(key: str, entry: Dict) -> str:
+    """An annotation's type: essentials.type, else its key before " | " (as the viewer reads it)."""
+    essentials = entry.get("essentials") if isinstance(entry, dict) else None
+    if isinstance(essentials, dict) and isinstance(essentials.get("type"), str):
+        return essentials["type"]
+    return key.split(" | ", 1)[0]
+
+def summarise_views(sequence_id, views: Dict) -> Dict:
+    """Counts of a protein's views, as written to view_summary.json.
+
+    views: {domain_id: (the view as written, its size in bytes)}; sequence_id None for a protein without views.
+    - types: per annotation type, its range entries and its marks, one per (type, position) over the whole protein
+      as the viewer draws them with no identity filter: "all" when every range entry of the type holding the
+      position has hit true there, "none" when none has, "some" otherwise;
+    - families: per Pfam family, its view's size and per hit interval the span, the closest donor's identity (None
+      without donor_identity or without a compared donor), range entries per type and the conserved positions
+      stored (fraction >= 0.8) with how many of them the target matches.
+    Types, families and range types are sorted by name, hits by start then key.
+    """
+    marks = defaultdict(dict)  # type -> position -> [range entries, matching ones]
+    ranges_by_type = defaultdict(int)
+    families = {}
+    for domain_id in sorted(views):
+        view, view_bytes = views[domain_id]
+        hits = []
+        for interval_key, interval in view["domain"][domain_id].items():
+            data = interval["data"]
+            hit_ranges = defaultdict(int)
+            for key, by_range in (data.get("annotations") or {}).items():
+                for entry in by_range.values():
+                    annotation_type = _annotation_type(key, entry)
+                    hit_ranges[annotation_type] += 1
+                    ranges_by_type[annotation_type] += 1
+                    for pos_str, hit in (entry.get("hit") or {}).items():
+                        mark = marks[annotation_type].setdefault(int(pos_str), [0, 0])
+                        mark[0] += 1
+                        if hit is True:
+                            mark[1] += 1
+            conserved = matched = 0
+            for by_range in (data.get("conservations") or {}).values():
+                for range_data in by_range.values():
+                    range_hits = range_data.get("hit") or {}
+                    for pos_str in range_data.get("conservation") or {}:
+                        conserved += 1
+                        if range_hits.get(pos_str) is True:
+                            matched += 1
+            closest = (data.get("donor_identity") or {}).get("closest")
+            hits.append((data["hit_start"], interval_key, {
+                "start": data["hit_start"],
+                "end": data["hit_end"],
+                "closest_identity": closest.get("identity") if isinstance(closest, dict) else None,
+                "ranges": dict(sorted(hit_ranges.items())),
+                "conserved": {"positions": conserved, "matched": matched},
+            }))
+        hits.sort(key=lambda hit: (hit[0], hit[1]))
+        families[domain_id] = {"view_bytes": view_bytes, "hits": {key: hit for _, key, hit in hits}}
+
+    types = {}
+    for annotation_type in sorted(marks):
+        positions = {"all": 0, "some": 0, "none": 0}
+        for annotations, matching in marks[annotation_type].values():
+            if matching == annotations:
+                positions["all"] += 1
+            elif matching == 0:
+                positions["none"] += 1
+            else:
+                positions["some"] += 1
+        types[annotation_type] = {"ranges": ranges_by_type[annotation_type], "positions": positions}
+    return {
+        "summary_version": SUMMARY_VERSION,
+        "sequence_id": sequence_id,
+        "view_bytes": sum(view_bytes for _, view_bytes in views.values()),
+        "types": types,
+        "families": families,
+    }
+
+def write_view_summary(sequence_dir: str, summary: Dict) -> None:
+    """Writes the summary to <sequence_dir>/view_summary.json."""
+    with open(os.path.join(sequence_dir, VIEW_SUMMARY), 'w', encoding='utf-8') as f:
+        json.dump(summary, f, indent=2)
 
 def main():
     """Main execution function."""
@@ -354,9 +444,12 @@ def main():
 
         if transformed_data is None:
             log_to_both("info", "MAKE_VIEW - No domains were found for sequence %s - skipping view generation", clean_sequence_id)
+            # Its summary still says so: the run summary lists every sequence folder
+            write_view_summary(sequence_dir, summarise_views(None, {}))
             sys.exit(0)  # Exit cleanly, this is not an error case
 
-        write_range_views(transformed_data, sequence_dir, clean_sequence_id, sequence_logger, log_to_both)
+        written = write_range_views(transformed_data, sequence_dir, clean_sequence_id, sequence_logger, log_to_both)
+        write_view_summary(sequence_dir, summarise_views(transformed_data["sequence_id"], written))
 
     except Exception as e:  # any failure is this sequence's error outcome (e.g. the sequence missing from its own
         # report raised ValueError and escaped as a traceback): exit 1, with the reason

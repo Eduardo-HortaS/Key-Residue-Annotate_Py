@@ -437,6 +437,48 @@ def test_nextflow_reproduces_executor_on_fixture(executor_output_dir, nextflow_o
             assert os.path.join(domain, f"{domain}_hmmalign.sth") in compared
 
 
+def test_run_summary_lists_every_sequence_folder(executor_output_dir, nextflow_output_dir):
+    """Both runners write run_summary.json at the top of out/: one entry per sequence folder, each equal to that
+    folder's view_summary.json without its version; view sizes, hits and closest donor identities agree with the
+    view files themselves; folders without views have sequence_id null. The two runners' summaries are equal."""
+    for root in (executor_output_dir, nextflow_output_dir):
+        files = output_files(root)
+        folders = sorted({rel.split(os.sep)[0] for kind, rel in files if kind == "sequence"})
+        assert len(folders) >= len(expected_hits_per_sequence)
+        with open(files[("top", "run_summary.json")], encoding="utf-8") as f:
+            run = json.load(f)
+        assert run["summary_version"] == 1
+        assert list(run["proteins"]) == folders
+        for folder in folders:
+            with open(files[("sequence", os.path.join(folder, "view_summary.json"))], encoding="utf-8") as f:
+                own = json.load(f)
+            assert own["summary_version"] == 1
+            assert run["proteins"][folder] == {k: v for k, v in own.items() if k != "summary_version"}, folder
+            views = {rel: path for (kind, rel), path in files.items()
+                     if kind == "sequence" and rel.startswith(folder + os.sep) and rel.endswith("_ranges.json")}
+            if not views:
+                assert own["sequence_id"] is None and own["view_bytes"] == 0 and own["families"] == {}, folder
+                continue
+            assert own["view_bytes"] == sum(os.path.getsize(p) for p in views.values()), folder
+            for rel, path in views.items():
+                pfam = os.path.basename(rel)[:7]
+                with open(path, encoding="utf-8") as f:
+                    written = json.load(f)
+                assert own["sequence_id"] == written["sequence_id"]
+                family = own["families"][pfam]
+                assert family["view_bytes"] == os.path.getsize(path)
+                assert set(family["hits"]) == set(written["domain"][pfam])
+                for key, hit in family["hits"].items():
+                    data = written["domain"][pfam][key]["data"]
+                    assert (hit["start"], hit["end"]) == (data["hit_start"], data["hit_end"])
+                    closest = data["donor_identity"]["closest"]  # summary is the default identity level
+                    assert hit["closest_identity"] == (closest["identity"] if closest else None)
+        for sequence, domains in expected_hits_per_sequence.items():
+            assert set(run["proteins"][sequence.replace("|", "-")]["families"]) == set(domains)
+    comparison = compare_outputs(executor_output_dir, nextflow_output_dir)
+    assert ("top", "run_summary.json") in comparison["identical"]
+
+
 def test_executor_fixture_extra_donors_annotation_counts(executor_output_dir_extra_donors):
     """Number of annotations per report with extra donors"""
     expected_counts = {

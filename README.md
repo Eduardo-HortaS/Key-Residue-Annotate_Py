@@ -137,6 +137,10 @@ aggregated_report.json: groups the same data as the files above, but for the who
 
 PF*_ranges.json: versions of the PF*_report.json files for consumption by Nightingale in a pending visualization step (as of 07/04/2025).
 
+view_summary.json: one per sequence folder (also for sequences without hits), counting what its PF*_ranges.json files hold, so a viewer can describe a protein without opening them. `summary_version` (1); `sequence_id` (null without hits); `view_bytes`, the size of its view files; `types`, per annotation type, `ranges` (range entries) and `positions` (each annotated position counted once per type over the whole sequence: `all` when every annotation of that type there has the target residue match the donor's, `none` when none has, `some` otherwise); `families`, per Pfam family, `view_bytes` and per hit interval `start`, `end`, `closest_identity` (the closest donor's identity, null when `identity_detail` is off or no donor was compared), `ranges` per type and `conserved` (`positions` stored at conservation 0.8 or more, and how many of them the target `matched`).
+
+run_summary.json: every sequence folder's view_summary.json in one file at the top of the output folder, `{"summary_version": 1, "proteins": {"<sequence folder>": ...}}`, sorted by folder name, as compact JSON.
+
 iprscan.tsv: internally used, but may be consumed by downstream analyses. The same can be said of any other requested formats (JSON, XML, GFF3) from InterProScan.
 
 ## Post-processing: group site profile

@@ -12,6 +12,7 @@ process MAKE_VIEW_JSONS {
 
     output:
     path "sequences/*", includeInputs: true , emit: sequence_reports
+    path "run_summary.json"           , emit: run_summary
     path "versions.yml"               , emit: versions
 
     when:
@@ -47,6 +48,9 @@ process MAKE_VIEW_JSONS {
     export -f make_views_one
     bash ${projectDir}/bin/run_per_sequence.sh MAKE_VIEW_JSONS ${task.cpus} make_views_one
 
+    # Every sequence's view_summary.json joined into the run's run_summary.json (published at the top of out/)
+    python ${projectDir}/make_run_summary.py --sequences-dir sequences --output run_summary.json
+
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
         python: \$(python --version | cut -d' ' -f2)
@@ -59,6 +63,8 @@ process MAKE_VIEW_JSONS {
     mkdir -p sequences/tr-A7K9T9-A7K9T9_9PHYC
     echo '{}' > sequences/tr-A7K9T9-A7K9T9_9PHYC/aggregated_report.json
     echo '[]' > sequences/tr-A7K9T9-A7K9T9_9PHYC/PF00005_ranges.json
+    echo '{}' > sequences/tr-A7K9T9-A7K9T9_9PHYC/view_summary.json
+    echo '{"summary_version": 1, "proteins": {}}' > run_summary.json
 
     cat <<-END_VERSIONS > versions.yml
     "${task.process}":
