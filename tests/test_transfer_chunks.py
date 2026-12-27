@@ -1,7 +1,7 @@
 """
 Tests for transferring a family's annotations a group of targets at a time (transfer_annotations.py
---chunk-intervals): how the targets are grouped, the alignment lines each group gets, the family report written
-target by target, and the option's validation. That the outputs do not change is tested on the fixture, through
+--chunk-intervals): how the targets are grouped, the alignment lines each group gets, the per-target reports
+written group by group, and the option's validation. That the outputs do not change is tested on the fixture, through
 both runners, in test_pipeline_fixture.py.
 """
 
@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import transfer_annotations
-from transfer_annotations import FamilyReportWriter, target_groups, lines_for_targets, write_reports
+from transfer_annotations import target_groups, lines_for_targets, write_reports
 from utils import validate_chunk_intervals, DEFAULT_CHUNK_INTERVALS
 
 # A miniature hmmalign alignment: target A has two hits, B and C one each, D three; D1 and D2 are donors
@@ -108,7 +108,7 @@ def test_group_lines_give_the_same_target_info_as_the_whole_alignment():
         assert part == {t: info[t] for t in group["targets"]}
 
 
-# ------------------------------------------------------------------------------------------ FamilyReportWriter
+# ------------------------------------------------------------------------------------------ write_reports
 
 TARGET_DATA = {
     A: {"hit_intervals": {"10-50": {"sequence": "ACDE", "length": 4, "annotations": {"positions": {}},
@@ -121,66 +121,36 @@ TARGET_DATA = {
 }
 
 
-def whole_family_text(pfam_id, sequences):
-    """What write_reports writes for the whole family: json.dump with indent 4"""
-    return json.dumps({"domain_id": pfam_id, "sequences": sequences}, indent=4)
-
-
-@pytest.mark.parametrize("split", [[4], [1, 1, 1, 1], [2, 2], [1, 3]])
-def test_writer_gives_the_same_text_as_the_whole_family_dump(tmp_path, split):
-    writer = FamilyReportWriter(str(tmp_path))
-    names = list(TARGET_DATA)
-    position = 0
-    for size in split:  # one call of write_reports per group adds that group's targets
-        for name in names[position:position + size]:
-            writer.add("PF00069", name, TARGET_DATA[name])
-        position += size
-    writer.close()
-    with open(tmp_path / "PF00069" / "PF00069_report.json", encoding="utf-8") as f:
-        assert f.read() == whole_family_text("PF00069", TARGET_DATA)
-
-
-def test_writer_with_one_target(tmp_path):
-    writer = FamilyReportWriter(str(tmp_path))
-    writer.add("PF00001", C, {})
-    writer.close()
-    assert (tmp_path / "PF00001" / "PF00001_report.json").read_text(encoding="utf-8") == \
-        whole_family_text("PF00001", {C: {}})
-
-
-def test_writer_without_targets_writes_nothing(tmp_path):
-    writer = FamilyReportWriter(str(tmp_path))
-    writer.close()
-    assert not (tmp_path / "PF00001").exists()
-
-
-def test_writer_refuses_another_family(tmp_path):
-    writer = FamilyReportWriter(str(tmp_path))
-    writer.add("PF00001", A, {})
-    with pytest.raises(ValueError):
-        writer.add("PF00002", B, {})
-
-
 def transfer_dict_of(names):
     return {"domain": {"PF00069": {"sequence_id": {name: TARGET_DATA[name] for name in names}}}}
 
 
 def test_write_reports_in_groups_equals_write_reports_whole(tmp_path):
-    """The whole family through write_reports, and the same family in groups through a FamilyReportWriter, give the
-    same files: the family report and every per-target report"""
+    """The whole family through one write_reports call, and the same family a group at a time, give the same files:
+    one per-target report per target, and no whole-family report"""
     logger, multi_logger = MagicMock(), MagicMock()
     logger.isEnabledFor.return_value = False
     whole, grouped = tmp_path / "whole", tmp_path / "grouped"
     write_reports(logger, multi_logger, transfer_dict_of(TARGET_DATA), str(whole))
-    writer = FamilyReportWriter(str(grouped))
     for names in ([A, B], [C], [D]):
-        write_reports(logger, multi_logger, transfer_dict_of(names), str(grouped), family_report=writer)
-    writer.close()
+        write_reports(logger, multi_logger, transfer_dict_of(names), str(grouped))
     files = lambda root: sorted(os.path.relpath(os.path.join(d, f), root) for d, _, fs in os.walk(root) for f in fs)
     assert files(whole) == files(grouped)
-    assert len(files(whole)) == 1 + len(TARGET_DATA)
+    assert files(whole) == sorted(os.path.join(n.replace("|", "-"), "PF00069_report.json") for n in TARGET_DATA)
+    assert not (whole / "PF00069").exists() and not (grouped / "PF00069").exists()
     for rel in files(whole):
         assert (whole / rel).read_bytes() == (grouped / rel).read_bytes(), rel
+
+
+def test_per_target_reports_hold_each_target_data(tmp_path):
+    """Each per-target report holds its target's data as the transfer gave it, and an empty target the
+    {"annotations": "None"} placeholder"""
+    logger, multi_logger = MagicMock(), MagicMock()
+    logger.isEnabledFor.return_value = False
+    write_reports(logger, multi_logger, transfer_dict_of(TARGET_DATA), str(tmp_path))
+    for name, data in TARGET_DATA.items():
+        report = json.loads((tmp_path / name.replace("|", "-") / "PF00069_report.json").read_text(encoding="utf-8"))
+        assert report == {"sequence_id": name, "domain": {"PF00069": data or {"annotations": "None"}}}, name
 
 
 # ------------------------------------------------------------------------------------------------ the option
@@ -220,7 +190,7 @@ def test_transfer_cli_rejects_bad_values(bad, capsys):
 # ------------------------------------------------------------------------------------------------ main()
 
 def test_main_stops_when_a_group_gives_no_transfer_dictionary(tmp_path):
-    """A group without results would leave the family report without its targets: main stops instead"""
+    """A group without results would leave its targets without reports: main stops instead"""
     args = Namespace(dom_align=str(tmp_path / "PF00001_hmmalign.sth"), resource_dir=str(tmp_path),
                      domain_accession="PF00001", output_dir=str(tmp_path / "out"), eco_codes=[],
                      log=str(tmp_path / "t.log"), chunk_intervals=1)
@@ -254,7 +224,9 @@ def test_main_transfers_each_group_with_its_lines_and_sums_the_summary(tmp_path)
          patch("transfer_annotations.transfer_target_group", side_effect=fake_group):
         transfer_annotations.main()
     assert seen == [[A, B], [C], [D]]
-    family = json.loads((tmp_path / "out" / "PF00001" / "PF00001_report.json").read_text(encoding="utf-8"))
-    assert list(family["sequences"]) == [A, B, C, D]
+    assert sorted(os.listdir(tmp_path / "out")) == sorted(n.replace("|", "-") for n in (A, B, C, D))
+    for name in (A, B, C, D):
+        report = json.loads((tmp_path / "out" / name.replace("|", "-") / "PF00001_report.json").read_text(encoding="utf-8"))
+        assert report["sequence_id"] == name
     summary = [c for c in logger.info.call_args_list if "SUMMARY" in str(c.args[0])]
     assert summary and summary[-1].args[2] == 4  # targets summed over the groups

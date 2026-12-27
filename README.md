@@ -127,6 +127,8 @@ Currently, the output files include:
 
 PF*_report.json: transferred annotations and metadata per domain for a sequence, containing only data for subsequences that were hits for that domain. Each annotation records its supporting donors and their provenance (seed or extra donors). With `identity_detail` summary or full, it also records how identical they are to the target (see Donor identity).
 
+PF*/: one folder per family, with the hits FASTA, domain_info.json and the alignment (PF*_hmmalign.sth). There is no whole-family report: the per-sequence PF*_report.json files hold the transferred data. Runs made with earlier versions also hold PF*/PF*_report.json, every target of the family in one file, which nothing in KRA reads any more.
+
 pipeline_info/kra_settings.json: the identity level, minimum donor identity and definition used for the run, and the ECO codes donors were filtered by when given (omitted only when `identity_detail` is off, `min_donor_identity` is 0 and no ECO codes are given).
 
 aggregated_report.json: groups the same data as the files above, but for the whole sequence and all hits across domains.
