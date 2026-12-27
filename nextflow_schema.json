@@ -215,7 +215,7 @@
                     "type": "string",
                     "default": "copy",
                     "enum": ["copy", "symlink", "rellink", "link", "copyNoFollow", "move"],
-                    "description": "Method used to save pipeline results to output directory.",
+                    "description": "Method used to save pipeline results to output directory: copy (default), or link to hard-link them, which is almost instant, takes no extra space and lets the work directory be deleted afterwards; the output and work directories must then be on the same file system.",
                     "fa_icon": "fas fa-copy"
                 },
                 "help": {

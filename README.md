@@ -77,6 +77,8 @@ Instead of running InterProScan, precomputed results can be given with `--iprsca
 
 `--threads` (default 11, capped by `--max_cpus`) is also how many sequences the last two steps, MERGE_REPORTS and MAKE_VIEW_JSONS, process at once, as `threads` does for executor.py. Each sequence in flight can take up to about 2 GB of memory on large proteomes with extra donors, so on a machine with little memory, lower `--threads`.
 
+Results are copied from Nextflow's work folder into `--outdir` (`--publish_dir_mode copy`, the default). With `--publish_dir_mode link` they are hard-linked instead: publishing is almost instant and takes no extra disk space, every file in `--outdir` is a real file, and the work folder can be deleted afterwards without losing any result. The work folder (`-w`) and `--outdir` must then be on the same file system, or publishing fails and the run stops.
+
 Large families can take a lot of memory in the transfer step, which grows with the number of domain hits it holds at once: about 0.29 GB per hit for the protein kinase family (PF00069) with extra donors, or close to 150 GB for its 506 hits in the human proteome. The step therefore processes up to 16 of a family's domain hits at a time (`transfer_chunk_intervals` in the INI file, `--transfer-chunk-intervals` for executor.py, `--transfer_chunk_intervals` for Nextflow; `0` processes each family whole, as before). A protein's hits in one family are kept together. The results are the same whatever the value; a lower value uses less memory and takes a little longer.
 
 ### Extra donors

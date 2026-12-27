@@ -22,6 +22,17 @@ process MAKE_VIEW_JSONS {
     """
     mkdir -p logs
 
+    # The staged sequence folders are links into MERGE_REPORTS' task folder. Make each a real folder of hard links to
+    # the same files (a copy where hard links cannot be made), so that the views are written into this task's own
+    # folder and link mode publishes real files.
+    for d in sequences/*; do
+        if [ -L "\$d" ]; then
+            target=\$(readlink -f "\$d")
+            cp -al "\$target" "\$d.real" 2>/dev/null || { rm -rf "\$d.real"; cp -a "\$target" "\$d.real"; }
+            rm "\$d" && mv "\$d.real" "\$d"
+        fi
+    done
+
     # Run make_view_jsons for every sequence, task.cpus at a time (bin/run_per_sequence.sh, as executor.py's
     # run_per_sequence_step); a sequence without domains exits 0 and gets no views. Any other failure is recorded,
     # and once every sequence has run the step fails listing them, so no sequence is left without its views while
