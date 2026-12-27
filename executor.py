@@ -636,7 +636,8 @@ def main():
         merge_reports_in_sequences_tasks, merge_sequences = [], []
         for subdir in sorted(os.listdir(output_dir)):
             subdir_path = os.path.join(output_dir, subdir)
-            if os.path.isdir(subdir_path) and not subdir.startswith("PF"):
+            # pipeline_info/ holds the run settings, not a sequence
+            if os.path.isdir(subdir_path) and not subdir.startswith("PF") and subdir != "pipeline_info":
                 merge_reports_in_sequences_tasks.append([
                     python_executable,
                     "merge_reports_in_sequences.py",
@@ -658,7 +659,7 @@ def main():
         make_view_jsons_tasks, view_sequences = [], []
         for subdir in sorted(os.listdir(output_dir)):
             subdir_path = os.path.join(output_dir, subdir)
-            if os.path.isdir(subdir_path) and not subdir.startswith("PF") and subdir != "batches":
+            if os.path.isdir(subdir_path) and not subdir.startswith("PF") and subdir not in ("batches", "pipeline_info"):
                 make_view_jsons_tasks.append([
                     python_executable,
                     "make_view_jsons.py",
