@@ -83,28 +83,6 @@ process TRANSFER_ANNOTATIONS {
     stub:
     def domain_accession = domain_dir.baseName
     """
-    # Create stub domain report
-    cat <<-EOF > ${domain_dir}/${domain_accession}_report.json
-{
-    "domain_id": "${domain_accession}",
-    "sequences": {
-        "tr|A7K9T9|A7K9T9_9PHYC": {
-            "hit_intervals": {
-                "410-540": {
-                    "sequence": "LNSTRLNIKRGNHYGLIG",
-                    "length": 131,
-                    "hit_start": 410,
-                    "hit_end": 540,
-                    "annotations": {
-                        "positions": {}
-                    }
-                }
-            }
-        }
-    }
-}
-EOF
-
     # Create stub sequence directory with report
     mkdir -p sequence_dirs/tr-A7K9T9-A7K9T9_9PHYC
     cat <<-EOF > sequence_dirs/tr-A7K9T9-A7K9T9_9PHYC/${domain_accession}_report.json

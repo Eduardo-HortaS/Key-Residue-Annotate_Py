@@ -6395,20 +6395,19 @@ def test_write_reports_with_data(
     with patch("builtins.open", mock_open()) as mock_file:
         write_reports(logger, multi_logger, mock_dict, str(tmp_path))
 
-        # Verify correct files were created
+        # Verify correct files were created: the target's report only, no whole-family report
         calls = mock_file.call_args_list
-        assert len(calls) == 2
+        assert len(calls) == 1
 
         # Verify paths
         expected_paths = [
-            os.path.join(str(tmp_path), "PF07728", "PF07728_report.json"),
             os.path.join(str(tmp_path), "sp-Q9NU22-MDN1_HUMAN", "PF07728_report.json")
         ]
         actual_paths = [call[0][0] for call in calls]
         assert sorted(actual_paths) == sorted(expected_paths)
 
         # Verify debug logs were called
-        assert logger.debug.call_count == 3
+        assert logger.debug.call_count == 2
 
 def test_write_reports_empty_data(tmp_path, logger, multi_logger):
     """Test write_reports with empty transfer dict"""
@@ -6426,8 +6425,8 @@ def test_write_reports_empty_data(tmp_path, logger, multi_logger):
         write_reports(logger, multi_logger, transfer_dict, str(tmp_path))
 
         calls = mock_file.call_args_list
-        assert len(calls) == 2  # Main report + target report
-        assert logger.debug.call_count == 3
+        assert len(calls) == 1  # Target report only
+        assert logger.debug.call_count == 2
 
 def test_write_reports_multiple_targets(tmp_path, logger, multi_logger):
     """Test write_reports with multiple target sequences"""
@@ -6446,8 +6445,8 @@ def test_write_reports_multiple_targets(tmp_path, logger, multi_logger):
         write_reports(logger, multi_logger, transfer_dict, str(tmp_path))
 
         calls = mock_file.call_args_list
-        assert len(calls) == 3  # Main report + 2 target reports
-        assert logger.debug.call_count == 5  # 1 main + 2 data writes + 2 confirmations
+        assert len(calls) == 2  # 2 target reports
+        assert logger.debug.call_count == 4  # 2 data writes + 2 confirmations
 
 def test_write_reports_pipe_in_target_name(tmp_path, logger, multi_logger):
     """Test write_reports handles target names with pipes"""
@@ -6465,12 +6464,12 @@ def test_write_reports_pipe_in_target_name(tmp_path, logger, multi_logger):
         write_reports(logger, multi_logger, transfer_dict, str(tmp_path))
 
         calls = mock_file.call_args_list
-        assert len(calls) == 2  # Main report + target report
+        assert len(calls) == 1  # Target report only
 
         # Check paths
         paths = [call[0][0] for call in calls]
         assert any("TEST-A" in path for path in paths)
-        assert logger.debug.call_count == 3
+        assert logger.debug.call_count == 2
 
 def test_write_reports_completely_empty_dict(tmp_path, logger, multi_logger):
     """Test write_reports with completely empty transfer dict"""
@@ -6495,8 +6494,8 @@ def test_write_reports_empty_sequence_id(tmp_path, logger, multi_logger):
         write_reports(logger, multi_logger, transfer_dict, str(tmp_path))
 
         calls = mock_file.call_args_list
-        assert len(calls) == 1  # Only main report
-        assert logger.debug.call_count == 1
+        assert len(calls) == 0  # No targets, no reports
+        assert logger.debug.call_count == 0
 
 def test_write_reports_none_target_data(tmp_path, logger, multi_logger):
     """Test write_reports with None as target data"""
@@ -6513,23 +6512,15 @@ def test_write_reports_none_target_data(tmp_path, logger, multi_logger):
     with patch("json.dump") as mock_json_dump:
         write_reports(logger, multi_logger, transfer_dict, str(tmp_path))
 
-        # Verify number of calls
-        assert mock_json_dump.call_count == 2
-        assert logger.debug.call_count == 3
+        # Verify number of calls: the target report only
+        assert mock_json_dump.call_count == 1
+        assert logger.debug.call_count == 2
 
         # Get the data passed to json.dump calls
         dump_calls = mock_json_dump.call_args_list
 
-        # Check main report structure (first call)
-        main_report_data = dump_calls[0][0][0]  # First arg of first call
-        expected_main_report = {
-            "domain_id": "PF07728",
-            "sequences": {"TEST": None}
-        }
-        assert main_report_data == expected_main_report
-
-        # Check target report structure (second call)
-        target_report_data = dump_calls[1][0][0]  # First arg of second call
+        # Check target report structure
+        target_report_data = dump_calls[0][0][0]  # First arg of the call
         expected_target_report = {
             "sequence_id": "TEST",
             "domain": {
@@ -6537,6 +6528,15 @@ def test_write_reports_none_target_data(tmp_path, logger, multi_logger):
             }
         }
         assert target_report_data == expected_target_report
+
+
+def test_write_reports_writes_no_family_report(tmp_path, logger, multi_logger):
+    """Only per-target reports are written: no <pfam_id>/ folder and no whole-family report"""
+    transfer_dict = {"domain": {"PF07728": {"sequence_id": {"TEST|A": {"some_data": "value"}, "TEST|B": {}}}}}
+    write_reports(logger, multi_logger, transfer_dict, str(tmp_path))
+    assert sorted(os.listdir(tmp_path)) == ["TEST-A", "TEST-B"]
+    assert os.listdir(tmp_path / "TEST-A") == ["PF07728_report.json"]
+    assert os.listdir(tmp_path / "TEST-B") == ["PF07728_report.json"]
 
 
 ###T map_and_filter_annot_pos
@@ -9321,8 +9321,8 @@ def test_main_extra_donors_keep_intervals_they_do_not_reach(
              patch("transfer_annotations.load_go_ontology", return_value=(MagicMock(), set())):
             main()
 
-        with open(os.path.join(output_dir, "PF07728", "PF07728_report.json"), encoding="utf-8") as f:
-            intervals = json.load(f)["sequences"]["sp|Q9NU22|MDN1_HUMAN"]["hit_intervals"]
+        with open(os.path.join(output_dir, "sp-Q9NU22-MDN1_HUMAN", "PF07728_report.json"), encoding="utf-8") as f:
+            intervals = json.load(f)["domain"]["PF07728"]["hit_intervals"]
         assert intervals["325-451"]["annotations"]["positions"] != {}
         assert intervals["325-451"]["conservations"]["positions"] != {}
         assert intervals["672-798"]["conservations"]["positions"] != {}
@@ -9372,8 +9372,8 @@ def test_main_seed_donors_keep_intervals_they_do_not_reach(
              patch("transfer_annotations.load_go_ontology", return_value=(MagicMock(), set())):
             main()
 
-        with open(os.path.join(output_dir, "PF07728", "PF07728_report.json"), encoding="utf-8") as f:
-            intervals = json.load(f)["sequences"]["sp|Q9NU22|MDN1_HUMAN"]["hit_intervals"]
+        with open(os.path.join(output_dir, "sp-Q9NU22-MDN1_HUMAN", "PF07728_report.json"), encoding="utf-8") as f:
+            intervals = json.load(f)["domain"]["PF07728"]["hit_intervals"]
         assert set(intervals) == {"325-451", "672-798"}
         assert intervals["325-451"]["annotations"]["positions"] != {}
         assert intervals["325-451"]["conservations"]["positions"] != {}
@@ -9398,8 +9398,8 @@ def test_main_seed_donors_reaching_no_interval_still_report_every_hit(
              patch("transfer_annotations.load_go_ontology", return_value=(MagicMock(), set())):
             main()
 
-        with open(os.path.join(output_dir, "PF07728", "PF07728_report.json"), encoding="utf-8") as f:
-            intervals = json.load(f)["sequences"]["sp|Q9NU22|MDN1_HUMAN"]["hit_intervals"]
+        with open(os.path.join(output_dir, "sp-Q9NU22-MDN1_HUMAN", "PF07728_report.json"), encoding="utf-8") as f:
+            intervals = json.load(f)["domain"]["PF07728"]["hit_intervals"]
         assert set(intervals) == {"325-451"}
         assert intervals["325-451"]["annotations"] == {}
         assert intervals["325-451"]["conservations"]["positions"] != {}
@@ -9455,7 +9455,8 @@ def test_main_extra_donors_not_in_alignment_without_flag(
              patch("transfer_annotations.load_go_ontology", return_value=(MagicMock(), set())):
             main()
 
-        assert os.path.isfile(os.path.join(output_dir, "PF07728", "PF07728_report.json"))
+        assert os.path.isfile(os.path.join(output_dir, "sp-Q9NU22-MDN1_HUMAN", "PF07728_report.json"))
+        assert not os.path.exists(os.path.join(output_dir, "PF07728"))  # no whole-family report
 
 def test_main_extra_donors_unreadable(
     minimal_hmmalign_lines_fixture_Q9NU22, conservations_content_Q9NU22_PF07728, mapping_content_Q9NU22_and_H0YB80_domains
@@ -9470,4 +9471,4 @@ def test_main_extra_donors_unreadable(
             with pytest.raises(SystemExit) as exit_info:
                 main()
         assert exit_info.value.code == 1
-        assert not os.path.exists(os.path.join(output_dir, "PF07728", "PF07728_report.json"))
+        assert not os.path.exists(os.path.join(output_dir, "sp-Q9NU22-MDN1_HUMAN", "PF07728_report.json"))

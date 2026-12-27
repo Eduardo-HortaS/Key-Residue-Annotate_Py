@@ -526,7 +526,7 @@ def test_transfer_in_target_groups_gives_the_same_outputs(executor_output_dir_ex
                                                          nextflow_output_dir_extra_donors,
                                                          executor_output_dir_chunks, nextflow_output_dir_chunks):
     """With transfer_chunk_intervals 1 every family with more than one hit is transferred a target at a time, and
-    every output (family reports included) equals the default run's, through both runners"""
+    every output equals the default run's, through both runners"""
     for whole, grouped in ((executor_output_dir_extra_donors, executor_output_dir_chunks),
                            (nextflow_output_dir_extra_donors, nextflow_output_dir_chunks)):
         comparison = compare_outputs(whole, grouped)
@@ -534,11 +534,31 @@ def test_transfer_in_target_groups_gives_the_same_outputs(executor_output_dir_ex
         assert comparison["only_nextflow"] == [] and comparison["only_executor"] == []
         compared = {rel for _, rel in comparison["identical"]}
         for family in ("PF01607", "PF02416"):  # the fixture's families with two targets
-            assert os.path.join(family, f"{family}_report.json") in compared
+            targets = [s for s, domains in expected_hits_per_sequence.items() if family in domains]
+            assert len(targets) == 2, family
+            for sequence in targets:
+                assert os.path.join(sequence.replace("|", "-"), f"{family}_report.json") in compared
         # the groups really were used, in both families
         logs = log_text(os.path.dirname(grouped))
         for family in ("PF01607", "PF02416"):
             assert f"{family}: target group 2 of 2 (1 targets, 1 intervals)" in logs, family
+
+
+def test_no_whole_family_report_in_any_output(executor_output_dir, nextflow_output_dir,
+                                              executor_output_dir_extra_donors, nextflow_output_dir_extra_donors,
+                                              executor_output_dir_chunks, nextflow_output_dir_chunks):
+    """Neither runner writes PF*/PF*_report.json, whole or in groups, while each family folder keeps its alignment,
+    hits FASTA and domain_info.json, and each hit its per-target report"""
+    for out in (executor_output_dir, nextflow_output_dir, executor_output_dir_extra_donors,
+                nextflow_output_dir_extra_donors, executor_output_dir_chunks, nextflow_output_dir_chunks):
+        files = output_files(out)
+        assert not [rel for kind, rel in files if kind == "domain" and rel.endswith("_report.json")], out
+        for sequence, domains in expected_hits_per_sequence.items():
+            for domain in domains:
+                for name in (f"{domain}_hmmalign.sth", f"{domain}_hits.fasta", "domain_info.json"):
+                    assert ("domain", os.path.join(domain, name)) in files, (out, domain, name)
+                assert ("sequence", os.path.join(sequence.replace("|", "-"), f"{domain}_report.json")) in files, \
+                    (out, sequence, domain)
 
 
 @pytest.mark.parametrize("bad_value", ["-1", "1.5", "x"])

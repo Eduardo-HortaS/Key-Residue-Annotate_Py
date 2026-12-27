@@ -1555,23 +1555,16 @@ def write_reports(
     multi_logger: Callable,
     transfer_dict: dict,
     output_dir: str,
-    family_report: "FamilyReportWriter" = None,
 ) -> None:
-    """Writes transfer results to JSON files in two formats.
-
-    Outputs transfer dictionary data as:
-    1. Complete report: output_dir/pfam_id/pfam_id_report.json
-       Contains all targets and their annotations for that domain.
-    2. Per-target reports: output_dir/target_name/pfam_id_report.json
-       Individual target-domain data.
+    """Writes transfer results as one JSON report per target: output_dir/target_name/pfam_id_report.json, holding
+    that target's data for the domain. No whole-family report is written; when the family is transferred a group
+    of targets at a time (main), each call writes the reports of its group's targets.
 
     Args:
         logger: Logger for debug and info messages
         multi_logger: Callable for logging to multiple loggers - use for warning+ level
         transfer_dict: Transfer results to be written
         output_dir: Base output directory
-        family_report: When the family is transferred a group of targets at a time (main), the FamilyReportWriter
-            the complete report is written through, target by target; None writes it here, whole
 
     Note:
         Converts set/tuple data to lists for JSON serialization
@@ -1592,26 +1585,6 @@ def write_reports(
         return
 
     sequence_data = transfer_dict["domain"][pfam_id]["sequence_id"]
-
-    if family_report is not None:
-        # One group of the family's targets: appended to the complete report, which the writer keeps open
-        for target_name, target_data in sequence_data.items():
-            family_report.add(pfam_id, target_name, target_data)
-    else:
-        # Write the entire transfer_dict to the pfam_id subdir
-        pfam_dir = os.path.join(output_dir, pfam_id)
-        os.makedirs(pfam_dir, exist_ok=True)
-        entire_report_path = os.path.join(pfam_dir, pfam_id + "_report.json")
-
-        structured_report = {
-            "domain_id": pfam_id,
-            "sequences": sequence_data
-        }
-
-        with open(entire_report_path, 'w', encoding="utf-8") as report_file:
-            json.dump(structured_report, report_file, indent=4)
-        if logger.isEnabledFor(logging.DEBUG):
-            logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- Wrote entire Transfer Report: {entire_report_path}")
 
     # Write individual files for each target_name, preserving pfam_id structure
     for target_name, target_data in sequence_data.items():
@@ -2897,37 +2870,6 @@ def summarise_transfer(transfer_dict: dict) -> Counter:
                                 counts["go_computed" if donor_go[key] is not None else "go_without_data"] += 1
     return counts
 
-class FamilyReportWriter:
-    """Writes <output_dir>/<pfam_id>/<pfam_id>_report.json one target at a time, with the same text that
-    json.dump({"domain_id": pfam_id, "sequences": {target: data, ...}}, file, indent=4) gives for the whole family,
-    so that the family does not have to be held in memory at once. The file is opened at the first target."""
-
-    def __init__(self, output_dir: str):
-        self.output_dir = output_dir
-        self.pfam_id = None
-        self.file = None
-        self.targets = 0
-
-    def add(self, pfam_id: str, target_name: str, target_data) -> None:
-        if self.file is None:
-            self.pfam_id = pfam_id
-            os.makedirs(os.path.join(self.output_dir, pfam_id), exist_ok=True)
-            self.file = open(os.path.join(self.output_dir, pfam_id, pfam_id + "_report.json"), "w", encoding="utf-8")
-            self.file.write('{\n    "domain_id": ' + json.dumps(pfam_id) + ',\n    "sequences": {')
-        elif pfam_id != self.pfam_id:
-            raise ValueError(f"FamilyReportWriter: {pfam_id} added to the report of {self.pfam_id}")
-        # json.dumps escapes every newline inside strings, so each raw newline is the layout's, indented 2 levels
-        value = json.dumps(target_data, indent=4).replace("\n", "\n        ")
-        self.file.write(("," if self.targets else "") + "\n        " + json.dumps(target_name) + ": " + value)
-        self.targets += 1
-
-    def close(self) -> None:
-        if self.file is not None:
-            self.file.write(("\n    }" if self.targets else "}") + "\n}")
-            self.file.close()
-            self.file = None
-
-
 def _target_of_line(line: str) -> Optional[str]:
     """The target a line of the hmmalign alignment belongs to (its sequence line or its #=GR line), as
     extract_target_info_from_hmmalign names it; None for donor, header and other annotation lines."""
@@ -3182,9 +3124,8 @@ def main():
         counts = summarise_transfer(improved_transfer_dict)
     else:
         # A group of targets at a time, so that memory follows the largest group instead of the whole family;
-        # targets are independent, and the family report is written target by target with the same content
+        # targets are independent, and each group's per-target reports are written before the next group
         counts = Counter()
-        family_report = FamilyReportWriter(output_dir)
         for number, group in enumerate(groups, start=1):
             domain_logger.info("TRANSFER_ANNOTS --- MAIN --- %s: target group %d of %d (%d targets, %d intervals)",
                                pfam_id, number, len(groups), len(group["targets"]), group["intervals"])
@@ -3194,16 +3135,15 @@ def main():
                 annotations_filepath, output_dir, resource_dir, pfam_interpro_map_filepath, extras_merged)
             group_body = (improved_transfer_dict.get("domain") or {}).get(pfam_id) or {}
             if not group_body.get("sequence_id"):
-                # Every group has targets, so this cannot be a family without results: stop rather than leave a
-                # family report without this group's targets
+                # Every group has targets, so this cannot be a family without results: stop rather than leave
+                # this group's targets without reports
                 multi_logger("error", "TRANSFER_ANNOTS --- MAIN --- %s: target group %d of %d gave no transfer "
-                             "dictionary; stopping without writing the rest of the family report",
+                             "dictionary; stopping without writing its targets' reports",
                              pfam_id, number, len(groups))
                 sys.exit(1)
-            write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir, family_report=family_report)
+            write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir)
             counts.update(summarise_transfer(improved_transfer_dict))
             del improved_transfer_dict
-        family_report.close()
 
 
     # One line per family in the default (INFO) log: what the transfer did, without the per-annotation trace

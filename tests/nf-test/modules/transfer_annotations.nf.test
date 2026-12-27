@@ -43,6 +43,8 @@ nextflow_process {
         then {
             assert process.success
             assert process.out.domain_reports
+            // The family folder is passed on, but no whole-family report is written into it
+            assert process.out.domain_reports.every { dir -> !new File(dir.toString()).list().any { it.endsWith("_report.json") } }
             assert process.out.sequence_dirs
             assert process.out.versions
         }
