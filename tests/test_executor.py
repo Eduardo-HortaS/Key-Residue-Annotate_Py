@@ -11,7 +11,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 import pytest
 
-from executor import load_config, run_command_outcome, run_per_sequence_step
+from executor import load_config, parse_arguments, run_command_outcome, run_per_sequence_step
 
 OK = [sys.executable, "-c", "pass"]
 FAIL_A = [sys.executable, "-c", "import sys; print('reason A', file=sys.stderr); sys.exit(1)"]
@@ -61,6 +61,28 @@ def test_load_config_debug(tmp_path):
     assert load_config(str(config))["debug"] is False
     config.write_text("[Parameters]\nthreads = 2\ndebug = true\n", encoding="utf-8")
     assert load_config(str(config))["debug"] is True
+
+
+def test_load_config_readable_json(tmp_path):
+    """Test that [Parameters] readable_json asks for the indented JSON outputs, and that they are compact when it is
+    absent"""
+    config = tmp_path / "config.ini"
+    config.write_text("[Parameters]\nthreads = 2\n", encoding="utf-8")
+    assert load_config(str(config))["readable_json"] is False
+    config.write_text("[Parameters]\nthreads = 2\nreadable_json = true\n", encoding="utf-8")
+    assert load_config(str(config))["readable_json"] is True
+
+
+@pytest.mark.parametrize("ini, flag, expected", [
+    ("", [], False), ("readable_json = true\n", [], True), ("", ["--readable-json"], True),
+    ("readable_json = false\n", ["--readable-json"], True)])
+def test_parse_arguments_readable_json(tmp_path, monkeypatch, ini, flag, expected):
+    """Test that --readable-json, or readable_json in the INI file, reaches the run's arguments"""
+    config = tmp_path / "config.ini"
+    config.write_text("[Inputs]\nfasta = f.fasta\nhmm = p.hmm\n[Paths]\niprscan_path = i.sh\nresource_dir = r/\n"
+                      "output_dir = o/\n[Parameters]\nthreads = 1\n" + ini, encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["executor.py", "-c", str(config)] + flag)
+    assert parse_arguments().readable_json is expected
 
 
 def test_load_config_min_donor_identity(tmp_path):

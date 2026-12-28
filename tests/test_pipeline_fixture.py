@@ -80,10 +80,10 @@ eco_codes ={eco_codes}
 
 def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
                             identity_detail: str = None, min_donor_identity=None, eco_codes=None,
-                            transfer_chunk_intervals=None) -> str:
+                            transfer_chunk_intervals=None, readable_json: bool = False) -> str:
     """Runs executor.py on the fixture inside run_dir and returns its output directory.
     identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None.
-    transfer_chunk_intervals: written to the INI when given."""
+    transfer_chunk_intervals: written to the INI when given. readable_json: readable_json = true in the INI."""
     output_dir = os.path.join(run_dir, "out")
     resource_dir = os.path.join(run_dir, "resources")
     shutil.copytree(FIXTURE_RESOURCES, resource_dir)
@@ -112,6 +112,8 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
             f.write(f"min_donor_identity = {min_donor_identity}\n")
         if transfer_chunk_intervals is not None:
             f.write(f"transfer_chunk_intervals = {transfer_chunk_intervals}\n")
+        if readable_json:
+            f.write("readable_json = true\n")
 
     result = subprocess.run([sys.executable, "executor.py", "-c", config_path], cwd=REPO_DIR,
                             env=RUN_ENV, capture_output=True, text=True, check=False)
@@ -121,11 +123,12 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
 
 def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
                             identity_detail: str = None, min_donor_identity=None, eco_codes=None,
-                            threads: int = 1, transfer_chunk_intervals=None, publish_dir_mode: str = None) -> str:
+                            threads: int = 1, transfer_chunk_intervals=None, publish_dir_mode: str = None,
+                            readable_json: bool = False) -> str:
     """Runs main.nf on the fixture inside run_dir and returns its --outdir.
     identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None.
     threads: --threads, which is also how many sequences MERGE_REPORTS and MAKE_VIEW_JSONS run at once.
-    publish_dir_mode: --publish_dir_mode, or None for the default (copy)."""
+    publish_dir_mode: --publish_dir_mode, or None for the default (copy). readable_json: --readable_json."""
     output_dir = os.path.join(run_dir, "results")
     resource_dir = os.path.join(run_dir, "resources")
     shutil.copytree(FIXTURE_RESOURCES, resource_dir)
@@ -150,6 +153,8 @@ def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
         command += ["--transfer_chunk_intervals", str(transfer_chunk_intervals)]
     if publish_dir_mode:
         command += ["--publish_dir_mode", publish_dir_mode]
+    if readable_json:
+        command.append("--readable_json")
     result = subprocess.run(command, cwd=run_dir, env=RUN_ENV, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
     return output_dir
@@ -299,6 +304,41 @@ def log_text(run_dir: str) -> str:
                 with open(os.path.join(dirpath, filename), encoding="utf-8", errors="replace") as f:
                     parts.append(f.read())
     return "\n".join(parts)
+
+
+@pytest.fixture(scope="module")
+def executor_output_dir_readable(tmp_path_factory):
+    """executor.py output on the fixture with readable_json = true"""
+    if not HMMER_AVAILABLE:
+        pytest.skip("HMMER not found")
+    return run_executor_on_fixture(str(tmp_path_factory.mktemp("executor_readable")), readable_json=True)
+
+
+@pytest.fixture(scope="module")
+def nextflow_output_dir_readable(tmp_path_factory):
+    """Nextflow pipeline output on the fixture with --readable_json"""
+    if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
+        pytest.skip("HMMER or Nextflow not found")
+    return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow_readable")), readable_json=True)
+
+
+@pytest.fixture(scope="module")
+def executor_output_dir_readable_chunks(tmp_path_factory):
+    """executor.py output on the fixture with extra donors and readable_json = true, transferring one hit interval at
+    a time (each family with two targets then writes its reports a group at a time)"""
+    if not HMMER_AVAILABLE:
+        pytest.skip("HMMER not found")
+    return run_executor_on_fixture(str(tmp_path_factory.mktemp("executor_readable_chunks")), extra_donors=True,
+                                   transfer_chunk_intervals=1, readable_json=True)
+
+
+@pytest.fixture(scope="module")
+def executor_output_dir_extra_donors_readable(tmp_path_factory):
+    """executor.py output on the fixture with extra donors and readable_json = true"""
+    if not HMMER_AVAILABLE:
+        pytest.skip("HMMER not found")
+    return run_executor_on_fixture(str(tmp_path_factory.mktemp("executor_extra_donors_readable")), extra_donors=True,
+                                   readable_json=True)
 
 
 @pytest.fixture(scope="module")
@@ -697,3 +737,102 @@ def test_nextflow_logs_info_by_default(nextflow_output_dir):
 def test_nextflow_debug_writes_the_detailed_logs(nextflow_output_dir_debug):
     """Test that --debug reaches every module's scripts: the per-annotation and per-view traces are written"""
     assert_debug_logs(nextflow_output_dir_debug)
+
+
+# The three large JSON outputs and the indent --readable-json gives each (the indent of every earlier version)
+LARGE_JSON_INDENT = {"_report.json": 4, "aggregated_report.json": 4, "_ranges.json": 2}
+
+
+def large_json_files(output_dir: str) -> list:
+    """(path, indent with --readable-json) of every per-target report, aggregated report and range view"""
+    found = []
+    for (kind, _), path in output_files(output_dir).items():
+        name = os.path.basename(path)
+        if kind != "sequence":
+            continue
+        for suffix, indent in LARGE_JSON_INDENT.items():
+            if name.endswith(suffix):
+                found.append((path, indent))
+                break
+    return found
+
+
+def test_large_json_outputs_are_compact_by_default(executor_output_dir, nextflow_output_dir):
+    """By default the reports, aggregated reports and views hold no whitespace, through both runners"""
+    for output_dir in (executor_output_dir, nextflow_output_dir):
+        files = large_json_files(output_dir)
+        names = {os.path.basename(path) for path, _ in files}
+        assert "aggregated_report.json" in names and any(n.endswith("_ranges.json") for n in names)
+        assert any(n.startswith("PF") and n.endswith("_report.json") for n in names)
+        for path, _ in files:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            assert text == json.dumps(json.loads(text), separators=(",", ":")), path
+
+
+def test_readable_json_indents_as_before(executor_output_dir_readable, nextflow_output_dir_readable):
+    """With readable_json the three outputs are indented as every earlier version wrote them, through both runners"""
+    for output_dir in (executor_output_dir_readable, nextflow_output_dir_readable):
+        files = large_json_files(output_dir)
+        assert len(files) >= 3
+        for path, indent in files:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            assert text == json.dumps(json.loads(text), indent=indent), path
+
+
+def test_readable_json_changes_only_the_layout(executor_output_dir, executor_output_dir_readable,
+                                               nextflow_output_dir, nextflow_output_dir_readable):
+    """The same data either way; only the summaries' view_bytes (the views' sizes) differ"""
+    for compact, readable in ((executor_output_dir, executor_output_dir_readable),
+                              (nextflow_output_dir, nextflow_output_dir_readable)):
+        comparison = compare_outputs(compact, readable)
+        assert comparison["only_executor"] == [] and comparison["only_nextflow"] == []
+        differing = {os.path.basename(rel) for _, rel in comparison["different"]}
+        assert differing == {"view_summary.json", "run_summary.json"}
+        for _, rel in comparison["different"]:
+            paths = [output_files(run)[("sequence" if rel.endswith("view_summary.json") else "top", rel)]
+                     for run in (compact, readable)]
+            data = []
+            for path in paths:
+                with open(path, encoding="utf-8") as f:
+                    data.append(json.load(f))
+            strip = lambda d: {k: strip(v) for k, v in d.items() if k != "view_bytes"} if isinstance(d, dict) else d
+            assert strip(data[0]) == strip(data[1]), rel
+
+
+def test_reindented_copy_equals_the_readable_run(tmp_path, executor_output_dir, executor_output_dir_readable,
+                                                 nextflow_output_dir, nextflow_output_dir_readable):
+    """reindent_outputs.py on a default (compact) run gives the readable run's files, through both runners (each
+    domain_info.json holds its own run's paths, so those are compared as compare_outputs does)"""
+    sys.path.insert(0, REPO_DIR)
+    from reindent_outputs import reindent_run
+    for name, compact, readable in (("executor", executor_output_dir, executor_output_dir_readable),
+                                    ("nextflow", nextflow_output_dir, nextflow_output_dir_readable)):
+        copy = str(tmp_path / name)
+        reindent_run(compact, copy)
+        copied, expected = output_files(copy), output_files(readable)
+        assert set(copied) == set(expected)
+        for key in expected:
+            if os.path.basename(key[1]) == "domain_info.json":
+                with open(copied[key], encoding="utf-8") as fa, open(expected[key], encoding="utf-8") as fb:
+                    assert same_file_paths(json.load(fa), json.load(fb)), key
+                continue
+            with open(copied[key], "rb") as fa, open(expected[key], "rb") as fb:
+                assert fa.read() == fb.read(), key
+
+
+def test_readable_json_in_target_groups(executor_output_dir_readable_chunks, executor_output_dir_extra_donors_readable):
+    """The reports written a group of targets at a time are indented too, and equal those of the whole family"""
+    for path, indent in large_json_files(executor_output_dir_readable_chunks):
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        assert text == json.dumps(json.loads(text), indent=indent), path
+    logs = log_text(os.path.dirname(executor_output_dir_readable_chunks))
+    for family in ("PF01607", "PF02416"):
+        assert f"{family}: target group 2 of 2 (1 targets, 1 intervals)" in logs, family
+    grouped, whole = output_files(executor_output_dir_readable_chunks), output_files(executor_output_dir_extra_donors_readable)
+    for key, path in whole.items():
+        if key[0] == "sequence" and key[1].endswith("_report.json"):
+            with open(path, "rb") as fa, open(grouped[key], "rb") as fb:
+                assert fa.read() == fb.read(), key

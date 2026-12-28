@@ -78,7 +78,7 @@ from goatools.semsim.termwise.wang import SsWang
 import numpy as np
 import pandas as pd
 from utils import (get_logger, get_multi_logger, IDENTITY_LEVELS, IDENTITY_DEFINITION, validate_min_donor_identity,
-                   clean_eco_codes, DEFAULT_CHUNK_INTERVALS, validate_chunk_intervals)
+                   clean_eco_codes, DEFAULT_CHUNK_INTERVALS, validate_chunk_intervals, json_layout)
 # from modules.decorators import measure_time_and_memory
 # from memory_profiler import profile
 
@@ -116,6 +116,9 @@ def parse_arguments():
         help="How many domain hits (hit intervals) of the family to process at once (default "
              f"{DEFAULT_CHUNK_INTERVALS}; 0 = the whole family). Memory grows with them, and the results do not "
              "depend on it; a target's hits are never split, so a target with more forms its own group.")
+    parser.add_argument("--readable-json", action="store_true", required=False,
+        help="Write the per-target reports indented by 4 spaces, as before this option, instead of compact JSON "
+             "(no whitespace, about a quarter of the size). The data is the same either way.")
     parser.add_argument("--debug", action="store_true", required=False,
                         help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", required=False, default="logs/transfer_annotations.log", type=str, help="Log path")
@@ -1555,10 +1558,12 @@ def write_reports(
     multi_logger: Callable,
     transfer_dict: dict,
     output_dir: str,
+    readable_json: bool = False,
 ) -> None:
     """Writes transfer results as one JSON report per target: output_dir/target_name/pfam_id_report.json, holding
     that target's data for the domain. No whole-family report is written; when the family is transferred a group
-    of targets at a time (main), each call writes the reports of its group's targets.
+    of targets at a time (main), each call writes the reports of its group's targets. Compact JSON by default;
+    readable_json indents by 4 spaces, as before the option (utils.json_layout).
 
     Args:
         logger: Logger for debug and info messages
@@ -1612,7 +1617,7 @@ def write_reports(
         os.makedirs(os.path.join(output_dir, safe_target_name), exist_ok=True)
 
         with open(target_report_filepath, 'w', encoding="utf-8") as report_file:
-            json.dump(sequence_dict, report_file, indent=4)
+            json.dump(sequence_dict, report_file, **json_layout(readable_json, 4))
 
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(f"TRANSFER_ANNOTS --- WRITE_REPORT --- Wrote Transfer Report for {target_name}-{pfam_id}: {target_report_filepath}")
@@ -3014,6 +3019,7 @@ def main():
     identity_detail = getattr(args, "identity_detail", "summary")
     min_donor_identity = validate_min_donor_identity(getattr(args, "min_donor_identity", 0.0))
     chunk_intervals = validate_chunk_intervals(getattr(args, "chunk_intervals", DEFAULT_CHUNK_INTERVALS))
+    readable_json = getattr(args, "readable_json", False)
     pfam_interpro_map_filepath = os.path.join(resource_dir, "mappings/interpro_pfam_accession_mapping.tsv")
     main_logger, _ = get_logger(args.log, scope="main", debug=getattr(args, "debug", False))
     domain_logger, _ = get_logger(args.log, scope="domain", identifier=args.domain_accession, debug=getattr(args, "debug", False))
@@ -3120,7 +3126,7 @@ def main():
             domain_logger, multi_logger, hmmalign_lines, annotations, good_eco_codes, identity_detail,
             min_donor_identity, pfam_id, conservations_filepath, annotations_filepath, output_dir, resource_dir,
             pfam_interpro_map_filepath, extras_merged)
-        write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir)
+        write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir, readable_json)
         counts = summarise_transfer(improved_transfer_dict)
     else:
         # A group of targets at a time, so that memory follows the largest group instead of the whole family;
@@ -3141,7 +3147,7 @@ def main():
                              "dictionary; stopping without writing its targets' reports",
                              pfam_id, number, len(groups))
                 sys.exit(1)
-            write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir)
+            write_reports(domain_logger, multi_logger, improved_transfer_dict, output_dir, readable_json)
             counts.update(summarise_transfer(improved_transfer_dict))
             del improved_transfer_dict
 

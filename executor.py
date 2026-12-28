@@ -86,6 +86,8 @@ def load_config(config_file=None):
             fallback=False),
             "debug": config.getboolean("Parameters", "debug",
             fallback=False),
+            "readable_json": config.getboolean("Parameters", "readable_json",
+            fallback=False),
             "eco_codes": config.get("Parameters", "eco_codes",
             fallback="").split(),
             "identity_detail": config.get("Parameters", "identity_detail",
@@ -183,6 +185,11 @@ def parse_arguments():
     parser.add_argument("--debug", action="store_true",
                         help="Write the detailed DEBUG logs in every step (very large on big families). By default "
                              "the logs are INFO: what each step did, its counts, warnings and errors",
+                        required=False)
+    parser.add_argument("--readable-json", action="store_true",
+                        help="Write the per-target reports, aggregated reports and range views indented, as before "
+                             "this option, instead of compact JSON (no whitespace, a quarter to a third of the size). "
+                             "The data is the same either way.",
                         required=False)
     parser.add_argument("-e", "--eco-codes", nargs="*",
                         help="Space-separated ECO codes",
@@ -425,6 +432,8 @@ def main():
     chunk_intervals = getattr(args, "transfer_chunk_intervals", DEFAULT_CHUNK_INTERVALS)
     debug = getattr(args, "debug", False)
     debug_flag = ["--debug"] if debug else []  # passed to every step, so one switch sets the whole run's logs
+    # passed to the three steps that write the large JSON outputs (reports, aggregated reports, views)
+    readable_flag = ["--readable-json"] if getattr(args, "readable_json", False) else []
     logger, timestamped_log = get_logger(args.log, debug=debug)
     all_sequences_json = os.path.join(output_dir, "all_sequences.json")
 
@@ -613,6 +622,7 @@ def main():
                         "--identity-detail", identity_detail,
                         "--min-donor-identity", str(min_donor_identity),
                         "--chunk-intervals", str(chunk_intervals),
+                        *readable_flag,
                         "-l", timestamped_log, *debug_flag
                     ])
         # Extra donors: transfer_annotations.py merges extra_donors.json, always together with the step above
@@ -644,6 +654,7 @@ def main():
                     "merge_reports_in_sequences.py",
                     "-s", subdir,
                     "-sd", subdir_path,
+                    *readable_flag,
                     "-l", timestamped_log, *debug_flag
                 ])
                 merge_sequences.append(subdir)
@@ -666,6 +677,7 @@ def main():
                     "make_view_jsons.py",
                     "-sD", subdir_path,
                     "-s", subdir,
+                    *readable_flag,
                     "-l", timestamped_log, *debug_flag
                 ])
                 view_sequences.append(subdir)
