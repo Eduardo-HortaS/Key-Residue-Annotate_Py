@@ -38,6 +38,12 @@ Functions:
 Input: aggregated_report.json containing position-based annotation data
 Output: Domain-specific *_ranges.json files for Nightingale visualization, and view_summary.json with their counts
 (make_run_summary.py joins every sequence's into the run's run_summary.json)
+
+View format 2 ("view_version": 2 at the top of each *_ranges.json): a range entry keeps every value per position,
+{position: value}: hit, counts and residues as before, and now also the representatives (rep_primary_accession,
+rep_mnemo_name), their identities, the seed/non-seed/unknown misses and the paired-position flags, which the earlier,
+unversioned format kept from the last position of the range only. essentials.type and essentials.description, the
+same at every position of a range, stay single values; GO stays {position: {donor: block}}.
 """
 
 
@@ -53,6 +59,13 @@ from utils import convert_lists_to_original_types, convert_sets_and_tuples_to_li
 # view_summary.json and run_summary.json format version: raise it when their keys or meaning change
 SUMMARY_VERSION = 1
 VIEW_SUMMARY = "view_summary.json"
+# *_ranges.json format version, written as "view_version" at the top of each view: raise it when their keys or meaning
+# change. 2: every value of a range entry per position (see above); the views before it carried no version
+VIEW_VERSION = 2
+# Kept per position by track_position_data, called on the dict that holds them
+TRACKED_KEYS = ("count", "annot_residue", "target_residue", "best_identity")
+# essentials keys written once per range entry: the same at every position of a range
+SINGLE_VALUE_KEYS = ("type", "description")
 
 def parse_arguments():
     """Parse command line arguments."""
@@ -72,8 +85,10 @@ def track_position_data(target: Dict, key: str, pos_str: str, value: Dict, track
         target[key][track_key] = {}
     target[key][track_key][pos_str] = value[track_key]
 
-def merge_nested_data(source: Dict, target: Dict, pos_str: str) -> None:
-    """Recursively merge nested dictionaries at range_id, tracking per-position data."""
+def merge_nested_data(source: Dict, target: Dict, pos_str: str, parent: str = None) -> None:
+    """Recursively merge one position's annotation entry (source) into its range entry (target), keeping each value
+    per position: {position: value} (view format 2). essentials.type and essentials.description are written as they
+    are; GO as {position: {donor: block}}. parent: the key source sits under (None for the entry itself)."""
     if "hit" in source:
         if "hit" not in target:
             target["hit"] = {}
@@ -88,15 +103,10 @@ def merge_nested_data(source: Dict, target: Dict, pos_str: str) -> None:
             if key not in target:
                 target[key] = defaultdict(dict)
 
-            # Track position-specific count and residue data
-            if "count" in value:
-                track_position_data(target, key, pos_str, value, "count")
-            if "annot_residue" in value:
-                track_position_data(target, key, pos_str, value, "annot_residue")
-            if "target_residue" in value:
-                track_position_data(target, key, pos_str, value, "target_residue")
-            if "best_identity" in value:
-                track_position_data(target, key, pos_str, value, "best_identity")
+            # Track position-specific count, residue and identity data
+            for track_key in TRACKED_KEYS:
+                if track_key in value:
+                    track_position_data(target, key, pos_str, value, track_key)
 
             if key == "GO":
                 if pos_str not in target["GO"]:
@@ -105,11 +115,16 @@ def merge_nested_data(source: Dict, target: Dict, pos_str: str) -> None:
                 continue
 
             # Recurse for nested structures
-            merge_nested_data(value, target[key], pos_str)
+            merge_nested_data(value, target[key], pos_str, key)
+        elif key in TRACKED_KEYS or key in ("hit", "GO"):
+            continue  # kept per position above (hit, tracked keys) or never a single value (GO)
+        elif parent == "essentials" and key in SINGLE_VALUE_KEYS:
+            target[key] = value
         else:
-            # Skip specially handled keys that CAN appear outside of a value dict
-            if key not in ["count", "hit", "GO", "annot_residue", "target_residue", "best_identity"]:
-                target[key] = value
+            # Every other value per position: representatives, identities, misses, paired-position flags
+            if key not in target:
+                target[key] = {}
+            target[key][pos_str] = value
 
 def aggregate_range_positions(interval_dict: Dict, range_id: str, range_tuple: Tuple[int, int],
                           data_type: str) -> Dict:
@@ -313,14 +328,16 @@ def process_sequence_report(report_path: str, sequence_id: str, logger: logging.
 
 def write_range_views(transformed_data: Dict, sequence_dir: str, clean_sequence_id: str, logger: logging.Logger, multi_logger: Callable,
                       readable_json: bool = False) -> Dict:
-    """Write range-based views to files; returns {domain_id: (the view as written, its size in bytes)}. Compact JSON by
-    default; readable_json indents by 2 spaces, as before the option (utils.json_layout)."""
+    """Write range-based views to files, each starting with "view_version" (VIEW_VERSION); returns {domain_id: (the
+    view as written, its size in bytes)}. Compact JSON by default; readable_json indents by 2 spaces, as before the
+    option (utils.json_layout)."""
 
     written = {}
     try:
         logger.info("MAKE VIEW - Writing range views for sequence %s", clean_sequence_id)
         for domain_id in transformed_data["domain"]:
             domain_data = {
+                "view_version": VIEW_VERSION,
                 "sequence_id": transformed_data["sequence_id"],
                 "domain": {
                     domain_id: transformed_data["domain"][domain_id]

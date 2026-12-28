@@ -352,7 +352,9 @@ def test_view_keeps_best_identity_per_position():
     assert target["essentials"]["best_identity"] == {"15": 90.0, "16": 40.0}
     assert target["essentials"]["count"] == {"15": 1, "16": 1}
     assert "identity" not in target                       # the donor list stays in the reports
-    assert target["evidence"]["ECO:1"]["identity"] == 40.0  # representatives: last position, like rep_* names
+    # representatives per position, with their identities (view format 2; before it, the last position's only)
+    assert target["evidence"]["ECO:1"]["identity"] == {"15": 90.0, "16": 40.0}
+    assert target["evidence"]["ECO:1"]["rep_mnemo_name"] == {"15": "A_X", "16": "B_X"}
 
 
 def test_view_without_identity_unchanged():
