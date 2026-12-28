@@ -219,10 +219,15 @@
                 },
                 "publish_dir_mode": {
                     "type": "string",
-                    "default": "copy",
-                    "enum": ["copy", "symlink", "rellink", "link", "copyNoFollow", "move"],
-                    "description": "Method used to save pipeline results to output directory: copy (default), or link to hard-link them, which is almost instant, takes no extra space and lets the work directory be deleted afterwards; the output and work directories must then be on the same file system.",
+                    "default": "auto",
+                    "enum": ["auto", "copy", "symlink", "rellink", "link", "copyNoFollow", "move"],
+                    "description": "Method used to save pipeline results to output directory: auto (default) hard-links them (link) when the work and output directories are on one file system and copies them (copy) otherwise; link is almost instant, takes no extra space and lets the work directory be deleted afterwards. auto assumes the default work directory (NXF_WORK, else work/ in the launch directory); with -w elsewhere on another file system the run stops at start-up and asks for --publish_dir_mode copy.",
                     "fa_icon": "fas fa-copy"
+                },
+                "publish_dir_mode_auto": {
+                    "type": "string",
+                    "description": "Set by the pipeline when publish_dir_mode auto chose the mode: the work directory it assumed. Not to be given.",
+                    "hidden": true
                 },
                 "help": {
                     "type": "boolean",
