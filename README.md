@@ -129,7 +129,7 @@ decorators.py: contains decorators used for future optimizations.
 
 Currently, the output files include:
 
-PF*_report.json: transferred annotations and metadata per domain for a sequence, containing only data for subsequences that were hits for that domain. Each annotation records its supporting donors and their provenance (seed or extra donors). With `identity_detail` summary or full, it also records how identical they are to the target (see Donor identity).
+PF*_report.json: transferred annotations and metadata per domain for a sequence, containing only data for subsequences that were hits for that domain. Each annotation records its supporting donors and their provenance (seed or extra donors). With `identity_detail` summary or full, it also records how identical they are to the target (see Donor identity). Its `GO` block holds, per evidence representative with GO terms, that donor's `rep_primary_accession` and the comparison of its GO terms with the target's (`terms` in common, `status`, `wang_sem_sim_bma_bp` and `wang_sem_sim_bma_mf`).
 
 PF*/: one folder per family, with the hits FASTA, domain_info.json and the alignment (PF*_hmmalign.sth). There is no whole-family report: the per-sequence PF*_report.json files hold the transferred data. Runs made with earlier versions also hold PF*/PF*_report.json, every target of the family in one file, which nothing in KRA reads any more.
 
@@ -137,7 +137,7 @@ pipeline_info/kra_settings.json: the identity level, minimum donor identity and 
 
 aggregated_report.json: groups the same data as the files above, but for the whole sequence and all hits across domains.
 
-PF*_ranges.json: versions of the PF*_report.json files for consumption by Nightingale in a pending visualization step (as of 07/04/2025).
+PF*_ranges.json: versions of the PF*_report.json files for viewers, with each annotation grouped into ranges of consecutive positions. `view_version` (2) comes first. Inside a range, every value is kept per position, as `{position: value}`: whether it is a hit, counts, residues and best identity, and also each group's representative (`rep_primary_accession`, `rep_mnemo_name`) and its identity, the seed, extra-donor and unknown misses (`provenance`) and the paired-position flags. `essentials.type` and `essentials.description` are the same at every position of a range and are written once, and `GO` is `{position: {donor: block}}`.
 
 view_summary.json: one per sequence folder (also for sequences without hits), counting what its PF*_ranges.json files hold, so a viewer can describe a protein without opening them. `summary_version` (1); `sequence_id` (null without hits); `view_bytes`, the size of its view files as written (compact by default, see `readable_json`); `types`, per annotation type, `ranges` (range entries) and `positions` (each annotated position counted once per type over the whole sequence: `all` when every annotation of that type there has the target residue match the donor's, `none` when none has, `some` otherwise); `families`, per Pfam family, `view_bytes` and per hit interval `start`, `end`, `closest_identity` (the closest donor's identity, null when `identity_detail` is off or no donor was compared), `ranges` per type and `conserved` (`positions` stored at conservation 0.8 or more, and how many of them the target `matched`).
 

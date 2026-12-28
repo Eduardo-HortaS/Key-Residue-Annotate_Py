@@ -1075,3 +1075,97 @@ def test_main_invalid_json(tmp_path, multi_logger):
         args[0] == ("error", "Error processing aggregated report: %s", "Expecting value: line 1 column 1 (char 0)")
         for args in logger_calls
     )
+
+###T Format 2 (view_version 2): every value of a range entry per position (B1), the version in each view (B6)
+
+def _entry(position, accession, mnemo, identity, miss, ligand):
+    """One position's annotation entry as transfer_annotations writes it (identity detail summary), with its
+    representatives, identities and seed miss given"""
+    rep = {"rep_primary_accession": accession, "rep_mnemo_name": mnemo, "count": 1, "identity": identity}
+    return {
+        "essentials": {"type": "BINDING", "description": "ATP", "count": 2, "annot_residue": "K",
+                       "target_residue": "K", "best_identity": identity},
+        "evidence": {"ECO:0000269|PubMed:1": dict(rep)},
+        "paired_position": {"40": {**rep, "target_residue": "D", "gapped_target": position == "10",
+                                   "insert_column": False, "unreachable_target": False}},
+        "hit": True,
+        "additional_keys": {"ligand_ccd_id": {ligand: dict(rep)}},
+        "provenance": {"seed": {"hit": False, "miss": miss}, "non_seed": {"hit": True, "miss": False}},
+        "GO": {mnemo: {"rep_primary_accession": accession, "terms": {"BP": {}, "MF": {}}, "status": "normal",
+                       "wang_sem_sim_bma_bp": None, "wang_sem_sim_bma_mf": None}},
+    }
+
+
+def _range_entry(entries):
+    """The range entry make_view_jsons builds from {position: entry}"""
+    target = defaultdict(lambda: defaultdict(dict))
+    for position, entry in entries.items():
+        merge_nested_data(entry, target, position)
+    return json.loads(json.dumps(target))
+
+
+def test_merge_nested_data_keeps_every_value_per_position():
+    """Format 2: a range entry keeps each position's representatives, identities, seed miss and partner flags
+    ({position: value}); type and description, the same at every position of a range, stay single values"""
+    merged = _range_entry({"10": _entry("10", "P11111", "AAA_HUMAN", 0.9, True, "ATP"),
+                           "11": _entry("11", "P22222", "BBB_HUMAN", 0.5, False, "ATP")})
+    assert merged["essentials"] == {"type": "BINDING", "description": "ATP", "count": {"10": 2, "11": 2},
+                                    "annot_residue": {"10": "K", "11": "K"}, "target_residue": {"10": "K", "11": "K"},
+                                    "best_identity": {"10": 0.9, "11": 0.5}}
+    evidence = merged["evidence"]["ECO:0000269|PubMed:1"]
+    assert evidence == {"count": {"10": 1, "11": 1}, "rep_primary_accession": {"10": "P11111", "11": "P22222"},
+                        "rep_mnemo_name": {"10": "AAA_HUMAN", "11": "BBB_HUMAN"}, "identity": {"10": 0.9, "11": 0.5}}
+    partner = merged["paired_position"]["40"]
+    assert partner["rep_primary_accession"] == {"10": "P11111", "11": "P22222"}
+    assert partner["identity"] == {"10": 0.9, "11": 0.5}
+    assert partner["target_residue"] == {"10": "D", "11": "D"}
+    assert partner["gapped_target"] == {"10": True, "11": False}
+    assert partner["insert_column"] == {"10": False, "11": False}
+    assert partner["unreachable_target"] == {"10": False, "11": False}
+    ligand = merged["additional_keys"]["ligand_ccd_id"]["ATP"]
+    assert ligand["rep_mnemo_name"] == {"10": "AAA_HUMAN", "11": "BBB_HUMAN"}
+    assert ligand["count"] == {"10": 1, "11": 1}
+    assert merged["provenance"] == {"seed": {"hit": {"10": False, "11": False}, "miss": {"10": True, "11": False}},
+                                    "non_seed": {"hit": {"10": True, "11": True}, "miss": {"10": False, "11": False}}}
+    assert merged["hit"] == {"10": True, "11": True}
+    assert merged["GO"]["10"]["AAA_HUMAN"]["rep_primary_accession"] == "P11111"
+    assert merged["GO"]["11"]["BBB_HUMAN"]["rep_primary_accession"] == "P22222"
+
+
+def test_merge_nested_data_value_only_at_some_positions():
+    """A group present at only some positions of a range (here an additional-key value) lists only those positions,
+    as count already did"""
+    merged = _range_entry({"10": _entry("10", "P11111", "AAA_HUMAN", 0.9, False, "ATP"),
+                           "11": _entry("11", "P11111", "AAA_HUMAN", 0.9, False, "ADP")})
+    assert merged["additional_keys"]["ligand_ccd_id"]["ATP"]["rep_primary_accession"] == {"10": "P11111"}
+    assert merged["additional_keys"]["ligand_ccd_id"]["ADP"]["rep_primary_accession"] == {"11": "P11111"}
+    assert merged["additional_keys"]["ligand_ccd_id"]["ADP"]["count"] == {"11": 1}
+
+
+def test_merge_nested_data_single_position_range():
+    """A one-position range is a map with one key too, so a reader handles every range the same way"""
+    merged = _range_entry({"10": _entry("10", "P11111", "AAA_HUMAN", 0.9, False, "ATP")})
+    assert merged["evidence"]["ECO:0000269|PubMed:1"]["rep_primary_accession"] == {"10": "P11111"}
+    assert merged["provenance"]["seed"]["miss"] == {"10": False}
+    assert merged["essentials"]["type"] == "BINDING"
+
+
+def test_merge_nested_data_still_drops_full_identity_maps():
+    """identity_detail full: the map of every donor's identity stays in the per-family report only"""
+    entry = _entry("10", "P11111", "AAA_HUMAN", 0.9, False, "ATP")
+    entry["identity"] = {"seed": {"AAA_HUMAN": 0.9}}
+    merged = _range_entry({"10": entry})
+    assert "identity" not in merged
+
+
+def test_write_range_views_writes_view_version_2(tmp_path, mock_transformed_data, logger, multi_logger):
+    """Each view says its format at the top: "view_version": 2, before sequence_id and domain; the rest is as
+    before"""
+    import make_view_jsons
+    assert make_view_jsons.VIEW_VERSION == 2
+    write_range_views(mock_transformed_data, str(tmp_path), "sp-Q9NU22-MDN1_HUMAN", logger, multi_logger)
+    with open(tmp_path / "PF07728_ranges.json", encoding="utf-8") as f:
+        content = json.load(f)
+    assert list(content) == ["view_version", "sequence_id", "domain"]
+    assert content["view_version"] == 2
+    assert content["domain"]["PF07728"] == json.loads(json.dumps(mock_transformed_data["domain"]["PF07728"]))

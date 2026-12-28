@@ -69,7 +69,8 @@ def test_write_range_views_layout_and_size(tmp_path, readable):
         written = make_view_jsons.write_range_views(transformed, str(tmp_path), FOLDER, logger, MagicMock())
     path = tmp_path / "PF00001_ranges.json"
     text = read(path)
-    assert text == (json.dumps(transformed, indent=2) if readable else json.dumps(transformed, **COMPACT))
+    view = {"view_version": make_view_jsons.VIEW_VERSION, **transformed}
+    assert text == (json.dumps(view, indent=2) if readable else json.dumps(view, **COMPACT))
     assert written["PF00001"][1] == os.path.getsize(path)
 
 

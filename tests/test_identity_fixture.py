@@ -10,6 +10,10 @@ that KRA main 1a03516 (before identity existed) wrote on this fixture, through e
 - summary and full change nothing but the identity fields they add (essentials.best_identity, "identity" on each
   representative, the donor list at full, donor_identity per domain hit), the representatives (rep_*) of each
   group, now the most identical donor row, and the GO blocks keyed by those representatives.
+Since view format 2 (view_version 2) and the donor accession in each GO block, the outputs are compared with the
+archive in format 1 (as_format_1): each GO block without its accession, each view without its version and with every
+value that format 1 kept from the last position of a range taken from that position. That this is all format 2
+changes, and that it keeps every position's value, is checked against the reports (test_views_hold_every_position).
 Identity values are recomputed here from each run's own alignment, with an independent copy of the validation
 scorer's rule, and the closest donor from the fixture's annotations, so the reports are checked at the depth a
 consumer reads them.
@@ -95,6 +99,82 @@ def report_entries(outputs):
     return entries
 
 
+# ---------------------------------------------------------------- format 1 (the archive's)
+
+# Kept per position in format 1 already: never collapsed
+FORMAT_1_PER_POSITION = ("hit", "count", "annot_residue", "target_residue", "best_identity", "GO")
+
+
+def _collapse_entry(node, parent=None):
+    """A format 2 range entry in format 1: every {position: value} map that format 1 held as one value (the last
+    position's) collapsed to that value; type and description are single values already"""
+    out = {}
+    for key, value in node.items():
+        if key in FORMAT_1_PER_POSITION or (parent == "essentials" and key in ("type", "description")):
+            out[key] = value
+        elif isinstance(value, dict) and value and all(k.isdigit() for k in value) \
+                and not any(isinstance(v, dict) for v in value.values()):
+            out[key] = value[max(value, key=int)]
+        elif isinstance(value, dict):
+            out[key] = _collapse_entry(value, key)
+        else:
+            raise AssertionError(f"single value {key} in a format 2 range entry")
+    return out
+
+
+def _without_go_accessions(node):
+    if isinstance(node, dict):
+        return {k: ({donor: {f: x for f, x in block.items() if f != "rep_primary_accession"}
+                     for donor, block in v.items()} if k == "GO" and all(isinstance(b, dict) and "terms" in b
+                                                                          for b in v.values())
+                    else _without_go_accessions(v))
+                for k, v in node.items()}
+    if isinstance(node, list):
+        return [_without_go_accessions(v) for v in node]
+    return node
+
+
+def as_format_1(rel, data):
+    """An output of this KRA as format 1 wrote it: GO blocks without rep_primary_accession; a view also without
+    view_version and with its range entries collapsed (_collapse_entry)"""
+    if not rel.endswith("_ranges.json"):
+        return _without_go_accessions(data)
+    assert list(data)[0] == "view_version" and data["view_version"] == 2, rel
+    view = {k: v for k, v in data.items() if k != "view_version"}
+    for by_interval in view["domain"].values():
+        for interval in by_interval.values():
+            annotations = (interval.get("data") or {}).get("annotations") or {}
+            for anno_id, by_range in annotations.items():
+                for range_key, entry in by_range.items():
+                    entry = _collapse_entry(entry)
+                    for donors in (entry.get("GO") or {}).values():
+                        for block in donors.values():
+                            block.pop("rep_primary_accession", None)
+                    by_range[range_key] = entry
+    return view
+
+
+def test_as_format_1_collapses_to_the_last_position():
+    entry = {"essentials": {"type": "BINDING", "description": "ATP", "count": {"9": 1, "10": 2}},
+             "hit": {"9": True, "10": False},
+             "evidence": {"ECO:1": {"rep_mnemo_name": {"9": "A_X", "10": "B_X"}, "count": {"9": 1, "10": 1}}},
+             "provenance": {"seed": {"hit": {"9": True, "10": False}, "miss": {"9": False, "10": True}}},
+             "GO": {"9": {"A_X": {"rep_primary_accession": "P1", "terms": {"BP": {}, "MF": {}}, "status": "normal"}}}}
+    view = {"view_version": 2, "sequence_id": "s", "domain": {"PF1": {"1-20": {"data": {"annotations": {
+        "BINDING | ATP": {"9-10": entry}}}}}}}
+    out = as_format_1("s/PF1_ranges.json", view)
+    assert list(out) == ["sequence_id", "domain"]
+    got = out["domain"]["PF1"]["1-20"]["data"]["annotations"]["BINDING | ATP"]["9-10"]
+    assert got["evidence"]["ECO:1"] == {"rep_mnemo_name": "B_X", "count": {"9": 1, "10": 1}}
+    assert got["provenance"]["seed"] == {"hit": {"9": True, "10": False}, "miss": True}
+    assert got["essentials"] == entry["essentials"] and got["hit"] == entry["hit"]
+    assert got["GO"] == {"9": {"A_X": {"terms": {"BP": {}, "MF": {}}, "status": "normal"}}}
+    report = {"GO": {"A_X": {"rep_primary_accession": "P1", "terms": {"BP": {}, "MF": {}}}}, "x": 1}
+    assert as_format_1("s/PF1_report.json", report) == {"GO": {"A_X": {"terms": {"BP": {}, "MF": {}}}}, "x": 1}
+    with pytest.raises(AssertionError):
+        as_format_1("s/PF1_ranges.json", {"sequence_id": "s", "domain": {}})
+
+
 # ---------------------------------------------------------------- off = main before identity
 
 def go_terms_sorted(data):
@@ -117,7 +197,8 @@ def test_off_reproduces_main_exactly(runs, reference, path, arm):
     assert set(outputs) == set(reference[arm])
     for rel in reference[arm]:
         # order-sensitive: the same keys in the same order, as text, GO term order aside
-        assert json.dumps(go_terms_sorted(outputs[rel])) == json.dumps(go_terms_sorted(reference[arm][rel])), rel
+        assert (json.dumps(go_terms_sorted(as_format_1(rel, outputs[rel])))
+                == json.dumps(go_terms_sorted(reference[arm][rel]))), rel
     assert not os.path.exists(os.path.join(runs(path, arm, "off"), "pipeline_info", "kra_settings.json"))
 
 
@@ -130,7 +211,7 @@ def test_levels_change_only_identity_reps_and_go(runs, reference, path, arm, lev
     outputs = report_outputs(runs(path, arm, level))
     assert set(outputs) == set(reference[arm])
     for rel in reference[arm]:
-        assert (json.dumps(go_terms_sorted(without_identity(outputs[rel], drop_reps=True)))
+        assert (json.dumps(go_terms_sorted(without_identity(as_format_1(rel, outputs[rel]), drop_reps=True)))
                 == json.dumps(go_terms_sorted(without_identity(reference[arm][rel], drop_reps=True)))), rel
 
 
@@ -157,19 +238,21 @@ def test_go_terms_are_sorted(runs, level):
 
 @pytest.mark.parametrize("arm", ["off", "on"])
 def test_reps_and_go_follow_identity(runs, reference, arm):
-    """GO blocks are keyed by the evidence representatives and, for a donor main also compared, hold the same values;
-    representatives do change on the fixture"""
+    """GO blocks are keyed by the evidence representatives, start with that representative's accession and, for a
+    donor main also compared, hold the same comparison; representatives do change on the fixture"""
     full = report_entries(report_outputs(runs("executor", arm, "full")))
     main = report_entries(reference[arm])
     changed = 0
     for key, (entry, _) in full.items():
         old_entry = main[key][0]
         assert set(entry["evidence"]) == set(old_entry["evidence"]), key
-        reps = {rep["rep_mnemo_name"] for rep in entry["evidence"].values()}
-        assert set(entry.get("GO", {})) <= reps, key
+        reps = {rep["rep_mnemo_name"]: rep["rep_primary_accession"] for rep in entry["evidence"].values()}
+        assert set(entry.get("GO", {})) <= set(reps), key
         for donor, go in entry.get("GO", {}).items():
+            assert list(go)[0] == "rep_primary_accession" and go["rep_primary_accession"] == reps[donor], (key, donor)
             if donor in old_entry.get("GO", {}):
-                assert go_terms_sorted(go) == go_terms_sorted(old_entry["GO"][donor]), (key, donor)
+                comparison = {k: v for k, v in go.items() if k != "rep_primary_accession"}
+                assert go_terms_sorted(comparison) == go_terms_sorted(old_entry["GO"][donor]), (key, donor)
         changed += sum(rep["rep_mnemo_name"] != old_entry["evidence"][code]["rep_mnemo_name"]
                        for code, rep in entry["evidence"].items())
     assert changed > 0
@@ -181,9 +264,12 @@ def test_summary_is_full_without_donor_lists(runs, path, arm):
     summary = report_outputs(runs(path, arm, "summary"))
     full = report_outputs(runs(path, arm, "full"))
 
-    def drop_donor_lists(data):   # the entry-level donor list is the only dict-valued "identity"
+    def drop_donor_lists(data):
+        # the entry-level donor list, {tier: {donor: identity}}, is the only "identity" holding dicts (the views keep
+        # each representative's identity per position, {position: identity}, at both levels)
         if isinstance(data, dict):
-            return {k: drop_donor_lists(v) for k, v in data.items() if not (k == "identity" and isinstance(v, dict))}
+            return {k: drop_donor_lists(v) for k, v in data.items()
+                    if not (k == "identity" and isinstance(v, dict) and any(isinstance(x, dict) for x in v.values()))}
         if isinstance(data, list):
             return [drop_donor_lists(v) for v in data]
         return data
@@ -317,6 +403,100 @@ def test_views_follow_reports_per_position(runs, arm, level):
                             entry = entries[(report_rel, family, interval_key, position, anno_id)][0]
                             assert range_data["essentials"]["best_identity"][position] == entry["essentials"]["best_identity"]
                             checked += 1
+    assert checked > 0
+
+
+def _leaves(node, path=()):
+    """{path: value} of every non-dict value under node"""
+    out = {}
+    for key, value in node.items():
+        if isinstance(value, dict):
+            out.update(_leaves(value, path + (key,)))
+        else:
+            out[path + (key,)] = value
+    return out
+
+
+@pytest.mark.parametrize("arm", ["off", "on"])
+@pytest.mark.parametrize("level", ["off", "summary", "full"])
+def test_views_hold_every_position(runs, arm, level):
+    """View format 2 at consumer depth: each range entry holds, for every position of the range, that position's
+    report values, each at {position: value} under the report's own path (type and description once, GO under the
+    position, the donor-list identity left out), and nothing else"""
+    outputs = report_outputs(runs("executor", arm, level))
+    entries = report_entries(outputs)
+    checked = {"positions": 0, "values": 0}
+    for rel, view in outputs.items():
+        if not rel.endswith("_ranges.json"):
+            continue
+        assert view["view_version"] == 2, rel
+        report_rel = rel.replace("_ranges.json", "_report.json")
+        for family, by_interval in view["domain"].items():
+            for interval_key, interval_view in by_interval.items():
+                for anno_id, by_range in ((interval_view.get("data") or {}).get("annotations") or {}).items():
+                    for range_key, range_data in by_range.items():
+                        start, end = map(int, range_key.split("-"))
+                        positions = [str(p) for p in range(start, end + 1)
+                                     if (report_rel, family, interval_key, str(p), anno_id) in entries]
+                        assert positions and sorted(range_data["hit"], key=int) == positions, (rel, range_key)
+                        expected = {}
+                        for position in positions:
+                            entry = dict(entries[(report_rel, family, interval_key, position, anno_id)][0])
+                            entry.pop("identity", None) if isinstance(entry.get("identity"), dict) else None
+                            go = entry.pop("GO", None)
+                            if go is not None:
+                                expected[("GO", position)] = go
+                            for path, value in _leaves(entry).items():
+                                if path in (("essentials", "type"), ("essentials", "description")):
+                                    assert expected.setdefault(path, value) == value, (rel, range_key, path)
+                                else:
+                                    expected[path + (position,)] = value
+                            checked["positions"] += 1
+                        got = {path: value for path, value in _leaves(range_data).items()
+                               if path[0] != "GO"}
+                        got.update({("GO", p): blocks for p, blocks in (range_data.get("GO") or {}).items()})
+                        assert got == expected, (rel, range_key)
+                        checked["values"] += len(got)
+    # The fixture's ranges are all one position long, so no value differs between positions here: that case is
+    # checked by test_make_view_jsons (test_merge_nested_data_keeps_every_value_per_position) and on real data
+    assert checked["positions"] and checked["values"], checked
+
+
+@pytest.mark.parametrize("arm", ["off", "on"])
+@pytest.mark.parametrize("level", ["off", "summary", "full"])
+def test_go_blocks_name_their_donor_accession(runs, arm, level):
+    """Every GO block, in the per-family and aggregated reports and in the views, starts with rep_primary_accession,
+    the accession of the evidence representative its key names (the fixture donors' accessions)"""
+    outputs = report_outputs(runs("executor", arm, level))
+    families = {f for rel, data in outputs.items() if rel.endswith("_report.json") for f in data.get("domain", {})}
+    accession_of = {}
+    for family in families:
+        accession_of.update(annotated_donors(family, ARMS[arm]))
+    checked = 0
+    for rel, data in outputs.items():
+        stack = [data]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if key == "GO" and isinstance(value, dict):
+                        blocks = value.values() if rel.endswith("_report.json") else \
+                            [b for by_donor in value.values() for b in by_donor.values()]
+                        names = value if rel.endswith("_report.json") else \
+                            {d for by_donor in value.values() for d in by_donor}
+                        evidence_names = {r["rep_mnemo_name"] for r in (node.get("evidence") or {}).values()
+                                          if isinstance(r.get("rep_mnemo_name"), str)}
+                        if rel.endswith("_report.json"):
+                            assert set(names) <= evidence_names, (rel, names)
+                        for donor, block in ((value.items()) if rel.endswith("_report.json") else
+                                             [(d, b) for by_donor in value.values() for d, b in by_donor.items()]):
+                            assert list(block)[0] == "rep_primary_accession", (rel, donor)
+                            assert block["rep_primary_accession"] == accession_of[donor], (rel, donor)
+                            checked += 1
+                    else:
+                        stack.append(value)
+            elif isinstance(node, list):
+                stack.extend(node)
     assert checked > 0
 
 

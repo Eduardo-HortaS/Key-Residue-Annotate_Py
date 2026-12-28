@@ -5989,6 +5989,72 @@ def test_populate_go_data_for_annotations_per_interval(logger, multi_logger):
     assert second["status"] == "no_target_terms"
 
 
+def _two_donor_dict():
+    """One interval, two positions, each annotation backed by two donors (different accessions)"""
+    def entry(*donors):
+        return {"evidence": {f"ECO:0000269|PubMed:{i}": {"rep_primary_accession": acc, "rep_mnemo_name": name}
+                             for i, (acc, name) in enumerate(donors)}}
+    positions = {"330": {"BINDING | ATP": entry(("Q11111", "AAA_HUMAN"), ("Q22222", "BBB_HUMAN"))},
+                 "331": {"BINDING | ATP": entry(("Q22222", "BBB_HUMAN"))}}
+    return {"PF07728": {"sequence_id": {"sp|Q9NU22|MDN1_HUMAN": {"hit_intervals": {"325-451": {
+        "hit_start": 325, "hit_end": 451, "annotations": {"positions": positions}}}}}}}
+
+
+TWO_DONOR_ANNOTATIONS = {name: {"0": {"Molecular Function": {"GO:0005524": "ATP binding"}, "Biological Process": {}}}
+                         for name in ("AAA_HUMAN", "BBB_HUMAN")}
+
+
+def _go_blocks(transfer_dict):
+    positions = transfer_dict["PF07728"]["sequence_id"]["sp|Q9NU22|MDN1_HUMAN"]["hit_intervals"]["325-451"][
+        "annotations"]["positions"]
+    return {pos: entries["BINDING | ATP"]["GO"] for pos, entries in positions.items()}
+
+
+@pytest.mark.parametrize("target_go_set", [{"GO:0005524"}, set()], ids=["normal", "no_target_terms"])
+def test_populate_go_data_names_each_donor_accession(logger, multi_logger, target_go_set):
+    """Each donor's GO block holds its rep_primary_accession, first, beside the comparison; with or without target
+    GO terms, each donor gets its own block (a block shared between donors would hold one accession for all)"""
+    transfer_dict = _two_donor_dict()
+    with patch("transfer_annotations.load_go_ontology", return_value=(MagicMock(), set())), \
+         patch("transfer_annotations.prepare_go_set", side_effect=lambda go_set, *_: (set(), set(go_set))), \
+         patch("transfer_annotations.calculate_bma_similarity", return_value=1.0):
+        populate_go_data_for_annotations(logger, multi_logger, transfer_dict, "PF07728", "sp|Q9NU22|MDN1_HUMAN",
+                                         TWO_DONOR_ANNOTATIONS, "0", target_go_set, "/fake/resources")
+    go = _go_blocks(transfer_dict)
+    status = "normal" if target_go_set else "no_target_terms"
+    assert set(go["330"]) == {"AAA_HUMAN", "BBB_HUMAN"} and set(go["331"]) == {"BBB_HUMAN"}
+    assert go["330"]["AAA_HUMAN"]["rep_primary_accession"] == "Q11111"
+    assert go["330"]["BBB_HUMAN"]["rep_primary_accession"] == "Q22222"
+    assert go["331"]["BBB_HUMAN"]["rep_primary_accession"] == "Q22222"
+    for blocks in go.values():
+        for block in blocks.values():
+            assert list(block)[0] == "rep_primary_accession"
+            assert block["status"] == status
+    assert go["330"]["AAA_HUMAN"] is not go["330"]["BBB_HUMAN"]
+    if target_go_set:
+        assert go["330"]["AAA_HUMAN"]["wang_sem_sim_bma_mf"] == 1.0
+    else:
+        assert go["330"]["AAA_HUMAN"]["terms"] == {"BP": {}, "MF": {}}
+        assert go["330"]["AAA_HUMAN"]["wang_sem_sim_bma_mf"] is None
+
+
+def test_populate_go_data_accession_does_not_change_the_comparison(logger, multi_logger):
+    """The accession is added beside the comparison, which is still computed once per donor (cache by donor name)
+    and is the same as before at every position"""
+    transfer_dict = _two_donor_dict()
+    with patch("transfer_annotations.load_go_ontology", return_value=(MagicMock(), set())), \
+         patch("transfer_annotations.prepare_go_set", side_effect=lambda go_set, *_: (set(), set(go_set))), \
+         patch("transfer_annotations.calculate_bma_similarity", return_value=0.5) as bma:
+        populate_go_data_for_annotations(logger, multi_logger, transfer_dict, "PF07728", "sp|Q9NU22|MDN1_HUMAN",
+                                         TWO_DONOR_ANNOTATIONS, "0", {"GO:0005524"}, "/fake/resources")
+    assert bma.call_count == 4  # two donors, BP and MF each
+    go = _go_blocks(transfer_dict)
+    without = {k: v for k, v in go["330"]["BBB_HUMAN"].items() if k != "rep_primary_accession"}
+    assert without == {"terms": {"BP": {}, "MF": {"GO:0005524": without["terms"]["MF"]["GO:0005524"]}},
+                       "status": "normal", "wang_sem_sim_bma_bp": 0.5, "wang_sem_sim_bma_mf": 0.5}
+    assert {k: v for k, v in go["331"]["BBB_HUMAN"].items() if k != "rep_primary_accession"} == without
+
+
 ###T cleanup_improve_transfer_dict
 
 def test_cleanup_improve_transfer_dict_basic(

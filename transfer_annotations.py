@@ -1287,6 +1287,10 @@ def populate_go_data_for_annotations(
         resource_dir: Directory containing intermediary files - go-basic.obo will locate here
         interval_key: Hit interval whose target GO terms target_go_set holds; only that interval is
             filled, since GO terms are gathered per interval. All intervals if not given.
+
+    Each annotation gets GO: {donor mnemonic: block}, one block per evidence representative with GO terms, the block
+    starting with the donor's rep_primary_accession (from its evidence record), so it can be named without the name
+    key alone; the comparison itself is computed once per donor.
     """
     godag, goterms_obsolete = load_go_ontology(resource_dir, logger, multi_logger)
     hit_intervals = transfer_dict[pfam_id]["sequence_id"][target_name]["hit_intervals"]
@@ -1294,13 +1298,6 @@ def populate_go_data_for_annotations(
 
     # We need target GO terms to be available
     if not target_go_set:
-        no_terms_placeholder = {
-            "status": "no_target_terms",
-            "wang_sem_sim_bma_bp": None,
-            "wang_sem_sim_bma_mf": None,
-            "terms": {"BP": {}, "MF": {}}
-        }
-
         for key in interval_keys:
             interval_data = hit_intervals[key]
             for _, position_data in ((interval_data.get("annotations") or {}).get("positions") or {}).items():
@@ -1309,9 +1306,14 @@ def populate_go_data_for_annotations(
                     for _, evidence_data in anno_data.get("evidence", {}).items():
                         annot_name = evidence_data.get("rep_mnemo_name")
                         if annot_name and annot_name in annotations and go_terms_annot_key in annotations[annot_name]:
-                            go_data_for_annotation.setdefault("GO", {}).update({
-                                annot_name: no_terms_placeholder
-                            })
+                            # A block of its own per donor: each holds that donor's accession
+                            go_data_for_annotation.setdefault("GO", {})[annot_name] = {
+                                "rep_primary_accession": evidence_data.get("rep_primary_accession"),
+                                "status": "no_target_terms",
+                                "wang_sem_sim_bma_bp": None,
+                                "wang_sem_sim_bma_mf": None,
+                                "terms": {"BP": {}, "MF": {}}
+                            }
 
                     if go_data_for_annotation:
                         anno_data.update(go_data_for_annotation)
@@ -1373,16 +1375,17 @@ def populate_go_data_for_annotations(
                                     matched_go_info["MF"][term] = "No meaning available - DEBUG PENDING"
 
                             go_info_cache[cache_key] = {
-                                annot_name: {
-                                    "terms": matched_go_info,
-                                    "status": "normal",
-                                    "wang_sem_sim_bma_bp": bma_similarity_bp,
-                                    "wang_sem_sim_bma_mf": bma_similarity_mf
-                                }
+                                "terms": matched_go_info,
+                                "status": "normal",
+                                "wang_sem_sim_bma_bp": bma_similarity_bp,
+                                "wang_sem_sim_bma_mf": bma_similarity_mf
                             }
 
-                        # Data already in cache - add to annotation
-                        go_data_for_annotation.setdefault("GO", {}).update(go_info_cache[cache_key])
+                        # Data already in cache - add to annotation, in a block of its own led by the donor's accession
+                        go_data_for_annotation.setdefault("GO", {})[annot_name] = {
+                            "rep_primary_accession": evidence_data.get("rep_primary_accession"),
+                            **go_info_cache[cache_key]
+                        }
 
                 if go_data_for_annotation:
                     anno_data.update(go_data_for_annotation)
