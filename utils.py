@@ -267,6 +267,13 @@ def validate_chunk_intervals(value) -> int:
     return int(text)
 
 
+def json_layout(readable: bool, indent: int) -> dict:
+    """json.dump's layout arguments for KRA's large outputs (per-protein reports, aggregated reports, range views):
+    compact, with no whitespace, by default; with readable_json (--readable-json), indented by `indent` spaces as
+    before the option, so that the files are the same as those of earlier versions. The data is the same either way."""
+    return {"indent": indent} if readable else {"separators": (",", ":")}
+
+
 def clean_eco_codes(eco_codes) -> list:
     """ECO codes as transfer_annotations.py filters by them: each given code without quotes, brackets or commas at its
     ends. A code is compared with the part of an evidence item before '|', so it is written with its prefix

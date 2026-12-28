@@ -48,7 +48,7 @@ import logging
 import argparse
 from collections import defaultdict
 from typing import Tuple, Dict, Callable
-from utils import convert_lists_to_original_types, convert_sets_and_tuples_to_lists, convert_defaultdict_to_dict, get_logger, get_multi_logger
+from utils import convert_lists_to_original_types, convert_sets_and_tuples_to_lists, convert_defaultdict_to_dict, get_logger, get_multi_logger, json_layout
 
 # view_summary.json and run_summary.json format version: raise it when their keys or meaning change
 SUMMARY_VERSION = 1
@@ -59,6 +59,8 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description="Transform position-based annotations into range-based views")
     parser.add_argument("-sD", "--sequence-dir", help="Path to sequence directory with report.jsons", required=True)
     parser.add_argument("-s", "--sequence", help="Sequence to process", required=True)
+    parser.add_argument("--readable-json", action="store_true", required=False,
+                        help="Write the range views indented by 2 spaces, as before this option, instead of compact JSON (no whitespace, about a third of the size). The data is the same either way.")
     parser.add_argument("--debug", action="store_true", required=False,
                         help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", help="Log file path", default="logs/make_views_jsons.log")
@@ -309,8 +311,10 @@ def process_sequence_report(report_path: str, sequence_id: str, logger: logging.
 
     return transformed
 
-def write_range_views(transformed_data: Dict, sequence_dir: str, clean_sequence_id: str, logger: logging.Logger, multi_logger: Callable) -> Dict:
-    """Write range-based views to files; returns {domain_id: (the view as written, its size in bytes)}."""
+def write_range_views(transformed_data: Dict, sequence_dir: str, clean_sequence_id: str, logger: logging.Logger, multi_logger: Callable,
+                      readable_json: bool = False) -> Dict:
+    """Write range-based views to files; returns {domain_id: (the view as written, its size in bytes)}. Compact JSON by
+    default; readable_json indents by 2 spaces, as before the option (utils.json_layout)."""
 
     written = {}
     try:
@@ -326,7 +330,7 @@ def write_range_views(transformed_data: Dict, sequence_dir: str, clean_sequence_
             logger.debug("MAKE VIEW - Writing data to: %s", output_path)
             cleaned_domain_data = convert_sets_and_tuples_to_lists(domain_data)
             with open(output_path, 'w', encoding='utf-8') as f:
-                json.dump(cleaned_domain_data, f, indent=2)
+                json.dump(cleaned_domain_data, f, **json_layout(readable_json, 2))
             written[domain_id] = (cleaned_domain_data, os.path.getsize(output_path))
             logger.info("MAKE VIEW - Successfully wrote range view for %s - %s", clean_sequence_id, domain_id)
 
@@ -448,7 +452,8 @@ def main():
             write_view_summary(sequence_dir, summarise_views(None, {}))
             sys.exit(0)  # Exit cleanly, this is not an error case
 
-        written = write_range_views(transformed_data, sequence_dir, clean_sequence_id, sequence_logger, log_to_both)
+        written = write_range_views(transformed_data, sequence_dir, clean_sequence_id, sequence_logger, log_to_both,
+                                    getattr(args, "readable_json", False))
         write_view_summary(sequence_dir, summarise_views(transformed_data["sequence_id"], written))
 
     except Exception as e:  # any failure is this sequence's error outcome (e.g. the sequence missing from its own

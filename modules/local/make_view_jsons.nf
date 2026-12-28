@@ -19,7 +19,8 @@ process MAKE_VIEW_JSONS {
     task.ext.when == null || task.ext.when
 
     script:
-    def args = [task.ext.args ?: '', params.debug ? '--debug' : ''].findAll { it }.join(' ')
+    // --readable-json: indented JSON as before the option (default compact); --debug: DEBUG logs
+    def args = [task.ext.args ?: '', params.debug ? '--debug' : '', params.readable_json ? '--readable-json' : ''].findAll { it }.join(' ')
     """
     mkdir -p logs
 

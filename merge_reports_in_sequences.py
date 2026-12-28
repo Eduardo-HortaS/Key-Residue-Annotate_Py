@@ -36,7 +36,7 @@ import argparse
 import logging
 import json
 from typing import Callable
-from utils import get_logger, get_multi_logger
+from utils import get_logger, get_multi_logger, json_layout
 
 def parse_arguments():
     """
@@ -54,6 +54,8 @@ def parse_arguments():
     report[sequence][domain] = {<pair's data>} in the sequence directory.")
     parser.add_argument("-s", "--sequence", help="Sequence identifier for scoped logging", required=True, type=str)
     parser.add_argument("-sd", "--sequence-dir", help="Sequence directory within output dir", required=True, type=str)
+    parser.add_argument("--readable-json", action="store_true", required=False,
+                        help="Write aggregated_report.json indented by 4 spaces, as before this option, instead of compact JSON (no whitespace, about a quarter of the size). The data is the same either way.")
     parser.add_argument("--debug", action="store_true", required=False,
                         help="Write the detailed DEBUG log (every annotation, alignment window and intermediate value; very large on big families). By default the log is INFO: what each step did, its counts, warnings and errors")
     parser.add_argument("-l", "--log", help="Log path", required=False, type=str, default="logs/merge_sequences.log")
@@ -63,10 +65,12 @@ class MergeError(Exception):
     """A sequence's reports cannot be merged; the step must not produce a partial aggregated report."""
 
 
-def merge_sequences(sequence_dir: str, multi_logger: Callable, logger: logging.Logger) -> str:
+def merge_sequences(sequence_dir: str, multi_logger: Callable, logger: logging.Logger,
+                    readable_json: bool = False) -> str:
     """Merges a sequence's PF*_report.json files into a single aggregated_report JSON, with structure:
     report[sequence][domain] = {<pair's data>} in the sequence directory.
-    Returns the path to aggregated_report.json.
+    Returns the path to aggregated_report.json. Compact JSON by default; readable_json indents by 4 spaces, as
+    before the option (utils.json_layout).
 
     Outcomes: the reports merged (a sequence without reports gets an empty report: it had no domain hits);
     otherwise MergeError, never a partial report: a report that cannot be read, an aggregated_report.json
@@ -96,7 +100,7 @@ def merge_sequences(sequence_dir: str, multi_logger: Callable, logger: logging.L
 
     try:
         with open(aggregated_report_path, "w", encoding="utf-8") as aggregated_report_file:
-            json.dump(aggregated_report, aggregated_report_file, indent=4)
+            json.dump(aggregated_report, aggregated_report_file, **json_layout(readable_json, 4))
     except OSError as e:
         raise MergeError(f"cannot write {aggregated_report_path}: {e}") from e
     logger.info("Successfully wrote aggregated report for sequence to %s", aggregated_report_path)
@@ -113,7 +117,7 @@ def main():
 
     log_to_both("info", "MERGE_SEQUENCES --- Running merge_sequences with arguments: %s", args)
     try:
-        merge_sequences(sequence_dir, log_to_both, sequence_logger)
+        merge_sequences(sequence_dir, log_to_both, sequence_logger, getattr(args, "readable_json", False))
     except Exception as e:  # any failure is this sequence's error outcome: exit 1, with the reason
         log_to_both("error", "MERGE_SEQUENCES --- %s: %s", args.sequence, e)
         print(f"merge_reports_in_sequences: {e}", file=sys.stderr)  # the reason the step reports for this sequence

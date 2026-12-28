@@ -404,6 +404,7 @@ def test_parse_arguments_required():
     expected = Namespace(
         sequence_dir="/home/user/results/sequence1/",
         sequence="sp|Q9NU22|MDN1_HUMAN",
+        readable_json=False,
         debug=False,
         log="logs/make_views_jsons.log"
     )

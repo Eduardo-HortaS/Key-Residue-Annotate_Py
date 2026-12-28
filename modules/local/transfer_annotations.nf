@@ -21,7 +21,8 @@ process TRANSFER_ANNOTATIONS {
     task.ext.when == null || task.ext.when
 
     script:
-    def args = [task.ext.args ?: '', params.debug ? '--debug' : ''].findAll { it }.join(' ')
+    // --readable-json: indented JSON as before the option (default compact); --debug: DEBUG logs
+    def args = [task.ext.args ?: '', params.debug ? '--debug' : '', params.readable_json ? '--readable-json' : ''].findAll { it }.join(' ')
     def domain_accession = domain_dir.baseName
     def eco_codes = params.eco_codes ? "--eco-codes ${params.eco_codes}" : ''
     def extra_donors_flag = params.extra_donors ? '--extra-donors' : ''

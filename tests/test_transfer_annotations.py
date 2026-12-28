@@ -3553,6 +3553,7 @@ def test_parse_arguments_required():
         identity_detail="summary",
         min_donor_identity=0.0,
         chunk_intervals=16,
+        readable_json=False,
         debug=False,
         log="logs/transfer_annotations.log"
     )
@@ -9035,7 +9036,8 @@ def test_main_success(logger, multi_logger, minimal_hmmalign_lines_fixture_Q9NU2
             logger,
             multi_logger,
             transfer_dict_populated_disulfid_post_gos_list_Q9NU22,
-            output_dir_mock
+            output_dir_mock,
+            False  # readable_json: compact by default
         )
         logger.info.assert_any_call("TRANSFER_ANNOTS --- MAIN --- Transfer Dict FILLED")
 
