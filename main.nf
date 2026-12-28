@@ -12,6 +12,16 @@
 
 nextflow.enable.dsl = 2
 
+import java.nio.file.Files
+import java.nio.file.Path
+
+// The file system holding a path, or its nearest existing parent (--outdir may not exist yet)
+def fileStoreOf(Path path) {
+    def p = path.toAbsolutePath().normalize()
+    while (p != null && !Files.exists(p)) p = p.getParent()
+    return p == null ? null : Files.getFileStore(p)
+}
+
 /*
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     IMPORT MODULES/SUBWORKFLOWS
@@ -202,6 +212,24 @@ workflow {
     if (params.transfer_chunk_intervals instanceof Boolean || !(params.transfer_chunk_intervals?.toString()?.trim() ==~ /\d+/)) {
         error "--transfer_chunk_intervals must be a whole number, 0 or more (0 = the whole family at once; got '${params.transfer_chunk_intervals}')"
     }
+
+    //
+    // PUBLISHING: hard links need the work folder and --outdir on one file system; check before any task runs, since
+    // publishing would otherwise fail at the first output. nextflow.config chose the mode when it was auto, from the
+    // default work folder, which -w may have changed
+    //
+    def automatic = params.publish_dir_mode_auto != null
+    if (params.publish_dir_mode == 'link') {
+        def work_store = fileStoreOf(workDir), out_store = fileStoreOf(file(params.outdir))
+        if (work_store == null || work_store != out_store) {
+            def why = automatic ? " Link was chosen automatically from the default work folder (${params.publish_dir_mode_auto}), but -w points to ${workDir}." : ""
+            error "--publish_dir_mode link needs the work folder and --outdir on one file system (work: ${workDir}, outdir: ${params.outdir}).${why} Put both on one file system, or rerun with --publish_dir_mode copy."
+        }
+    }
+    def how = !automatic ? "as given"
+        : "chosen automatically: the work folder (${params.publish_dir_mode_auto}) and --outdir are on " +
+          (params.publish_dir_mode == 'link' ? "one file system" : "different file systems")
+    log.info "Publishing results with --publish_dir_mode ${params.publish_dir_mode} (${how})"
 
     //
     // RUN-LEVEL SETTINGS: identity level, minimum threshold and definition, and the ECO codes when given, as executor.py

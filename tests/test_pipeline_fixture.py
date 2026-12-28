@@ -125,17 +125,20 @@ def run_executor_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
 def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: bool = False,
                             identity_detail: str = None, min_donor_identity=None, eco_codes=None,
                             threads: int = 1, transfer_chunk_intervals=None, publish_dir_mode: str = None,
-                            readable_json: bool = False) -> str:
+                            readable_json: bool = False, work_dir: str = None, output_dir: str = None,
+                            expect_failure: bool = False) -> str:
     """Runs main.nf on the fixture inside run_dir and returns its --outdir.
     identity_detail: off|summary|full, or None for the default (summary). eco_codes: a list of codes, or None.
     threads: --threads, which is also how many sequences MERGE_REPORTS and MAKE_VIEW_JSONS run at once.
-    publish_dir_mode: --publish_dir_mode, or None for the default (copy). readable_json: --readable_json."""
-    output_dir = os.path.join(run_dir, "results")
+    publish_dir_mode: --publish_dir_mode, or None for the default (auto: link when the work folder and --outdir are on
+    one file system, copy otherwise). readable_json: --readable_json. work_dir (-w) and output_dir (--outdir) default
+    to run_dir/work and run_dir/results. expect_failure: the run must fail; returns its output (stdout and stderr)."""
+    output_dir = output_dir or os.path.join(run_dir, "results")
     resource_dir = os.path.join(run_dir, "resources")
     shutil.copytree(FIXTURE_RESOURCES, resource_dir)
     command = [
         "nextflow", "run", os.path.join(REPO_DIR, "main.nf"), "-ansi-log", "false",
-        "-w", os.path.join(run_dir, "work"),
+        "-w", work_dir or os.path.join(run_dir, "work"),
         "--fasta", FIXTURE_FASTA, "--hmm", FIXTURE_HMM, "--resources", resource_dir,
         "--iprscan_precomputed", FIXTURE_IPRSCAN, "--outdir", output_dir,
         "--threads", str(threads), "--max_cpus", "4", "--max_memory", "6.GB",
@@ -157,6 +160,9 @@ def run_nextflow_on_fixture(run_dir: str, extra_donors: bool = False, debug: boo
     if readable_json:
         command.append("--readable_json")
     result = subprocess.run(command, cwd=run_dir, env=RUN_ENV, capture_output=True, text=True, check=False)
+    if expect_failure:
+        assert result.returncode != 0, result.stdout[-3000:]
+        return result.stdout + result.stderr
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
     return output_dir
 
@@ -285,6 +291,15 @@ def nextflow_output_dir_chunks(tmp_path_factory):
         pytest.skip("HMMER or Nextflow not found")
     return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow_chunks")), extra_donors=True,
                                    transfer_chunk_intervals=1)
+
+
+@pytest.fixture(scope="module")
+def nextflow_output_dir_copy(tmp_path_factory):
+    """Nextflow pipeline output on the fixture with extra donors, published with --publish_dir_mode copy"""
+    if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
+        pytest.skip("HMMER or Nextflow not found")
+    return run_nextflow_on_fixture(str(tmp_path_factory.mktemp("nextflow_copy")), extra_donors=True,
+                                   publish_dir_mode="copy")
 
 
 @pytest.fixture(scope="module")
@@ -657,23 +672,24 @@ def test_no_whole_family_report_in_any_output(executor_output_dir, nextflow_outp
 
 
 def test_nextflow_publishes_only_the_documented_top_level(nextflow_output_dir, nextflow_output_dir_extra_donors,
-                                                           nextflow_output_dir_link):
+                                                           nextflow_output_dir_link, nextflow_output_dir_copy):
     """out/ holds only the documented entries: the hmmsearch results, all_sequences.json, batches/, the family folders,
     sequences/, run_summary.json and pipeline_info/; no folder per process (the default publish rule's out/<process>/,
     which PREPARE_FASTA and HMMALIGN would fall back to without their own disabled rules)"""
     allowed = re.compile(r"^(hmmsearch_.+\.(json|txt)|all_sequences\.json|batches|PF\d{5}|sequences|run_summary\.json"
                          r"|pipeline_info)$")
-    for out in (nextflow_output_dir, nextflow_output_dir_extra_donors, nextflow_output_dir_link):
+    for out in (nextflow_output_dir, nextflow_output_dir_extra_donors, nextflow_output_dir_link,
+                nextflow_output_dir_copy):
         names = sorted(os.listdir(out))
         assert [n for n in names if not allowed.match(n)] == [], (out, names)
         assert "prepare_fasta" not in names and "hmmalign" not in names, out
         assert any(n.startswith("PF") for n in names) and "sequences" in names, out
 
 
-def test_link_mode_publishes_real_files_that_outlive_work(nextflow_output_dir_extra_donors, nextflow_output_dir_link):
+def test_link_mode_publishes_real_files_that_outlive_work(nextflow_output_dir_copy, nextflow_output_dir_link):
     """With --publish_dir_mode link, out/ holds real folders and files, each file hard-linked to its work copy (two or
     more links), never a symlink into work/; the outputs equal copy mode's, and still do once work/ is deleted"""
-    comparison = compare_outputs(nextflow_output_dir_extra_donors, nextflow_output_dir_link)
+    comparison = compare_outputs(nextflow_output_dir_copy, nextflow_output_dir_link)
     assert comparison["different"] == []
     assert comparison["only_executor"] == [] and comparison["only_nextflow"] == []
     assert len(comparison["identical"]) > 40
@@ -683,7 +699,7 @@ def test_link_mode_publishes_real_files_that_outlive_work(nextflow_output_dir_ex
     for (kind, rel), path in output_files(nextflow_output_dir_link).items():  # pipeline_info/ is left out
         assert os.stat(path).st_nlink >= 2, rel
     shutil.rmtree(os.path.join(os.path.dirname(nextflow_output_dir_link), "work"))
-    after = compare_outputs(nextflow_output_dir_extra_donors, nextflow_output_dir_link)
+    after = compare_outputs(nextflow_output_dir_copy, nextflow_output_dir_link)
     assert after["different"] == [] and after["only_executor"] == [] and after["only_nextflow"] == []
     assert sorted(after["identical"]) == sorted(comparison["identical"])
 
@@ -851,3 +867,77 @@ def test_readable_json_in_target_groups(executor_output_dir_readable_chunks, exe
         if key[0] == "sequence" and key[1].endswith("_report.json"):
             with open(path, "rb") as fa, open(grouped[key], "rb") as fb:
                 assert fa.read() == fb.read(), key
+
+
+def nextflow_log(output_dir: str) -> str:
+    """The .nextflow.log of the run whose --outdir is run_dir/results"""
+    with open(os.path.join(os.path.dirname(output_dir), ".nextflow.log"), encoding="utf-8") as f:
+        return f.read()
+
+
+def published_link_counts(output_dir: str) -> set:
+    """The link counts of every published output file (pipeline_info/ and batches/ left out)"""
+    return {os.stat(path).st_nlink for path in output_files(output_dir).values()}
+
+
+def test_default_publish_mode_links_on_one_file_system(nextflow_output_dir_extra_donors, nextflow_output_dir_copy):
+    """With no --publish_dir_mode, a run whose work folder and --outdir share a file system publishes by hard links,
+    says so in its log, and gives the same outputs as copy mode"""
+    assert min(published_link_counts(nextflow_output_dir_extra_donors)) >= 2
+    log = nextflow_log(nextflow_output_dir_extra_donors)
+    assert "Publishing results with --publish_dir_mode link (chosen automatically: the work folder" in log
+    comparison = compare_outputs(nextflow_output_dir_copy, nextflow_output_dir_extra_donors)
+    assert comparison["different"] == [] and comparison["only_executor"] == [] and comparison["only_nextflow"] == []
+
+
+def test_explicit_publish_mode_is_kept(nextflow_output_dir_copy, nextflow_output_dir_link):
+    """An explicit --publish_dir_mode is used as given, and logged as such (the link run's hard links are checked by
+    test_link_mode_publishes_real_files_that_outlive_work, which then deletes its work folder)"""
+    assert published_link_counts(nextflow_output_dir_copy) == {1}
+    assert "Publishing results with --publish_dir_mode copy (as given)" in nextflow_log(nextflow_output_dir_copy)
+    assert "Publishing results with --publish_dir_mode link (as given)" in nextflow_log(nextflow_output_dir_link)
+
+
+OTHER_FS = os.environ.get("KRA_TEST_OTHER_FS")  # an existing folder on another file system than the test runs
+
+
+def _other_fs_or_skip(tmp_path):
+    if not (HMMER_AVAILABLE and NEXTFLOW_AVAILABLE):
+        pytest.skip("HMMER or Nextflow not found")
+    if not OTHER_FS or not os.path.isdir(OTHER_FS) or os.stat(OTHER_FS).st_dev == os.stat(str(tmp_path)).st_dev:
+        pytest.skip("KRA_TEST_OTHER_FS is not a folder on another file system")
+    other = os.path.join(OTHER_FS, f"kra_fixture_{os.getpid()}_{tmp_path.name}")
+    assert not os.path.exists(other)
+    return other
+
+
+def test_publish_mode_across_file_systems(tmp_path):
+    """Work folder and --outdir on different file systems: by default the run publishes by copies (and says why);
+    an explicit link stops at start-up, before any task runs"""
+    other = _other_fs_or_skip(tmp_path)
+    try:
+        out = run_nextflow_on_fixture(str(tmp_path / "auto"), output_dir=os.path.join(other, "auto_results"))
+        assert published_link_counts(out) == {1}
+        assert "Publishing results with --publish_dir_mode copy (chosen automatically: the work folder" in \
+            nextflow_log(os.path.join(str(tmp_path / "auto"), "results"))
+        text = run_nextflow_on_fixture(str(tmp_path / "link"), publish_dir_mode="link",
+                                       output_dir=os.path.join(other, "link_results"), expect_failure=True)
+        assert "--publish_dir_mode link needs the work folder and --outdir on one file system" in text
+        assert not os.path.exists(os.path.join(other, "link_results", "all_sequences.json"))
+        assert not os.path.isdir(str(tmp_path / "link" / "work")) or not any(
+            n for n in os.listdir(str(tmp_path / "link" / "work")) if len(n) == 2)  # no task ran
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
+
+
+def test_automatic_link_stops_when_w_is_on_another_file_system(tmp_path):
+    """The config chooses the mode from the default work folder (it cannot see -w); when -w is on another file system
+    than --outdir, the run stops at start-up and says to give --publish_dir_mode copy"""
+    other = _other_fs_or_skip(tmp_path)
+    try:
+        text = run_nextflow_on_fixture(str(tmp_path / "w"), work_dir=os.path.join(other, "work"), expect_failure=True)
+        assert "--publish_dir_mode link needs the work folder and --outdir on one file system" in text
+        assert "rerun with --publish_dir_mode copy" in text
+        assert not os.path.exists(os.path.join(str(tmp_path / "w"), "results", "all_sequences.json"))
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
