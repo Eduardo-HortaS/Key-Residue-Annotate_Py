@@ -13,6 +13,7 @@ receives the same files through --iprscan_precomputed.
 """
 
 import os
+import re
 import sys
 import json
 import shutil
@@ -653,6 +654,20 @@ def test_no_whole_family_report_in_any_output(executor_output_dir, nextflow_outp
                     assert ("domain", os.path.join(domain, name)) in files, (out, domain, name)
                 assert ("sequence", os.path.join(sequence.replace("|", "-"), f"{domain}_report.json")) in files, \
                     (out, sequence, domain)
+
+
+def test_nextflow_publishes_only_the_documented_top_level(nextflow_output_dir, nextflow_output_dir_extra_donors,
+                                                           nextflow_output_dir_link):
+    """out/ holds only the documented entries: the hmmsearch results, all_sequences.json, batches/, the family folders,
+    sequences/, run_summary.json and pipeline_info/; no folder per process (the default publish rule's out/<process>/,
+    which PREPARE_FASTA and HMMALIGN would fall back to without their own disabled rules)"""
+    allowed = re.compile(r"^(hmmsearch_.+\.(json|txt)|all_sequences\.json|batches|PF\d{5}|sequences|run_summary\.json"
+                         r"|pipeline_info)$")
+    for out in (nextflow_output_dir, nextflow_output_dir_extra_donors, nextflow_output_dir_link):
+        names = sorted(os.listdir(out))
+        assert [n for n in names if not allowed.match(n)] == [], (out, names)
+        assert "prepare_fasta" not in names and "hmmalign" not in names, out
+        assert any(n.startswith("PF") for n in names) and "sequences" in names, out
 
 
 def test_link_mode_publishes_real_files_that_outlive_work(nextflow_output_dir_extra_donors, nextflow_output_dir_link):
